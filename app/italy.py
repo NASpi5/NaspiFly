@@ -177,7 +177,7 @@ def _cancelled(out: dict, row: dict) -> dict:
 
 async def live_status(trip: dict, prev: dict | None = None, now=None) -> dict:
     now = now or now_utc()
-    prev = {k: v for k, v in (prev or {}).items() if k != "fetched_at"}
+    prev = {k: v for k, v in (prev or {}).items() if k not in ("fetched_at", "error")}
     if prev.get("found") and (prev.get("arr_act") or prev.get("cancelled")):
         return prev  # finished: nothing more to read
     number = digits(trip.get("code"))
@@ -208,7 +208,7 @@ async def live_status(trip: dict, prev: dict | None = None, now=None) -> dict:
                         "reason": _reason(row), "operator": row["operator"]}
             if now < sched_dep + timedelta(minutes=known):
                 if not rfi.place_cached(stops[0]["name"]):
-                    return await _fallback(trip, out, ProviderError(rfi.PROVIDER, f"no board for {stops[0]['name']}"))
+                    return await _fallback(trip, out, prev, ProviderError(rfi.PROVIDER, f"no board for {stops[0]['name']}"))
                 return {**out, "status": "Not on the departure board yet"}
             # Off the departure board after its time: it has left, if we watched it there or a board down the line shows it.
             left = {"dep_act": iso(min(now, sched_dep + timedelta(minutes=known))),
@@ -219,7 +219,7 @@ async def live_status(trip: dict, prev: dict | None = None, now=None) -> dict:
     except NotConfigured:
         raise
     except ProviderError as exc:
-        return await _fallback(trip, out, exc)
+        return await _fallback(trip, out, prev, exc)
 
 
 async def _en_route(trip, out, stops, number, prev, now, known, sched_arr, seen) -> dict:
@@ -258,8 +258,9 @@ async def _en_route(trip, out, stops, number, prev, now, known, sched_arr, seen)
     return {**out, "status": "Not on the station boards"}
 
 
-async def _fallback(trip: dict, out: dict, exc: ProviderError) -> dict:
-    """No RFI board to read: use Transitous' real-time times if it has them for this run."""
+async def _fallback(trip: dict, out: dict, prev: dict, exc: ProviderError) -> dict:
+    """No RFI board to read: use Transitous' real-time times if it has them for this run, and keep what the
+    boards showed before (whether it has left, which board it was last on)."""
     trip_id = ((trip.get("options") or {}).get("it") or {}).get("trip_id")
     if trip_id and transitous.configured():
         try:
@@ -273,10 +274,12 @@ async def _fallback(trip: dict, out: dict, exc: ProviderError) -> dict:
         if leg.get("realTime") and a and b:
             dd = minutes_between(parse_dt(a.get("departure")), parse_dt(a.get("scheduledDeparture"))) or 0.0
             ad = minutes_between(parse_dt(b.get("arrival")), parse_dt(b.get("scheduledArrival"))) or 0.0
-            return {**out, "source": "transitous", "found": True, "cancelled": bool(leg.get("cancelled")),
+            return {**prev, **out, "source": "transitous", "found": True, "cancelled": bool(leg.get("cancelled")),
                     "status": "Cancelled" if leg.get("cancelled") else _late(ad).capitalize(),
                     "dep_est": iso(parse_dt(a.get("departure"))), "arr_est": iso(parse_dt(b.get("arrival"))),
                     "dep_delay_now": dd, "arr_delay_now": ad}
+    if prev.get("found"):
+        return {**prev, "error": f"RFI: {exc.message}"}
     return {**out, "status": "Live data unavailable", "error": f"RFI: {exc.message}"}
 
 

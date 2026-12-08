@@ -404,6 +404,50 @@ def test_italian_train_absent_from_the_boards_is_not_called_left_or_arrived(clie
     assert s["found"] and s["status"] == "Arriving 4 min late" and s["dep_act"]
 
 
+def test_italian_train_state_survives_a_failed_poll(client, mock, monkeypatch):
+    from app import italy
+    from app.providers import rfi
+    from app.providers.http import ProviderError
+    _c, trip = _add_italian_trip(client, future_day(5))
+    dep, arr = parse_dt(trip["sched_dep"]), parse_dt(trip["sched_arr"])
+    row, boards = mock.rfi_row, mock.rfi_boards
+
+    def poll(at, prev):
+        _clear_boards()
+        return asyncio.run(italy.live_status(trip, prev, now=at))
+
+    boards[("595", "d")] = [row("2549", "TARANTO", "07:05", delay="9", platform="3")]
+    s1 = poll(dep - timedelta(minutes=5), {})
+    boards[("595", "d")] = []
+    boards[("2700", "a")] = [row("2549", "BARI CENTRALE", "08:25", delay="9", platform="2", arrivals=True)]
+    s2 = poll(arr - timedelta(minutes=5), s1)
+    assert s2["phase"] == "arrival" and s2["arr_delay_now"] == 9
+    real_board = rfi.board
+
+    async def down(*a, **k):
+        raise ProviderError("rfi", "HTTP 503: busy", 503)
+    monkeypatch.setattr(rfi, "board", down)
+    s3 = poll(arr, s2)  # RFI down, Transitous has no live times: what was known stays, with the error
+    assert "503" in s3["error"] and {k: v for k, v in s3.items() if k != "error"} == s2
+    base_trip = mock.tr_trip
+
+    def running_late(trip_id):
+        data = base_trip(trip_id)
+        leg = data["legs"][0]
+        leg["realTime"] = True
+        leg["to"]["arrival"] = iso(parse_dt(leg["to"]["scheduledArrival"]) + timedelta(minutes=11))
+        return data
+    mock.tr_trip = running_late
+    s4 = poll(arr + timedelta(minutes=2), s3)  # Transitous' live times stand in for the boards
+    assert (s4["source"], s4["status"], s4["arr_delay_now"], s4["phase"]) == ("transitous", "11 min late", 11, "arrival")
+    assert s4["dep_act"] == s2["dep_act"] and "error" not in s4
+    monkeypatch.setattr(rfi, "board", real_board)
+    boards[("2700", "a")] = []
+    s5 = poll(arr + timedelta(minutes=12), s4)
+    assert s5["status"] == "Arrived 11 min late" and s5["arr_act"] == iso(arr + timedelta(minutes=11)) and "error" not in s5
+    assert [o["arr_delay"] for o in db.observations("it_rail", "IT2549")] == [11]
+
+
 def test_italian_history_from_arrival_board(client, mock):
     from zoneinfo import ZoneInfo
     from app import italy
