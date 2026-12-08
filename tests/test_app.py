@@ -372,6 +372,38 @@ def test_italian_train_cancelled_and_rfi_down(client, mock, monkeypatch):
     assert not s["found"] and s["status"] == "Live data unavailable" and "503" in s["error"]
 
 
+def test_italian_train_absent_from_the_boards_is_not_called_left_or_arrived(client, mock):
+    from app import italy
+    _c, trip = _add_italian_trip(client, future_day(5))
+    dep, arr = parse_dt(trip["sched_dep"]), parse_dt(trip["sched_arr"])
+    row, boards = mock.rfi_row, mock.rfi_boards
+
+    def poll(at, prev, t=trip):
+        _clear_boards()
+        return asyncio.run(italy.live_status(t, prev, now=at))
+
+    # On no board at all, before or after its time: nothing is known about it.
+    gone = poll(dep + timedelta(minutes=10), poll(dep - timedelta(minutes=20), {}))
+    assert not gone["found"] and "dep_act" not in gone and gone["status"] == "Not on the station boards"
+    assert "arr_act" not in poll(arr + timedelta(minutes=15), gone)
+    # Watched on the departure board, then gone: it left. Never on the arrival board: not called arrived.
+    boards[("595", "d")] = [row("2549", "TARANTO", "07:05", platform="3")]
+    s1 = poll(dep - timedelta(minutes=10), {})
+    boards[("595", "d")] = []
+    s2 = poll(dep + timedelta(minutes=5), s1)
+    assert s2["found"] and s2["dep_act"] == iso(dep) and s2["status"] == "On its way, last seen on time"
+    s3 = poll(arr + timedelta(minutes=15), s2)
+    assert "arr_act" not in s3 and s3["status"] == "On its way, last seen on time"
+    assert db.observations("it_rail", "IT2549") == []
+    # A station RFI has no board for is said so, not waited for; a board down the line still follows the train.
+    elsewhere = {**trip, "dep_name": "Nowhere Junction", "options": {}}
+    s = poll(dep - timedelta(minutes=30), {}, elsewhere)
+    assert not s["found"] and s["status"] == "Live data unavailable" and "Nowhere Junction" in s["error"]
+    boards[("2700", "a")] = [row("2549", "BARI CENTRALE", "08:25", delay="4", arrivals=True)]
+    s = poll(dep + timedelta(minutes=30), s, elsewhere)
+    assert s["found"] and s["status"] == "Arriving 4 min late" and s["dep_act"]
+
+
 def test_italian_history_from_arrival_board(client, mock):
     from zoneinfo import ZoneInfo
     from app import italy

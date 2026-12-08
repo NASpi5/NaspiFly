@@ -188,7 +188,10 @@ async def live_status(trip: dict, prev: dict | None = None, now=None) -> dict:
     out = {"source": "rfi", "found": False, "dep_sched": iso(sched_dep), "arr_sched": iso(sched_arr),
            "platform": prev.get("platform")}
     try:
-        if not prev.get("dep_act"):
+        if prev.get("dep_act"):
+            left = {"dep_act": prev["dep_act"], "dep_delay_now": prev.get("dep_delay_now")}
+            seen = bool(prev.get("seen"))
+        else:
             row = await _row_at(stops[0]["name"], number, arrivals=False)
             if row and row["cancelled"]:
                 return _record_cancel(trip, _cancelled(out, row), now)
@@ -204,20 +207,22 @@ async def live_status(trip: dict, prev: dict | None = None, now=None) -> dict:
                         "platform_changed": changed or bool(prev.get("platform_changed")),
                         "reason": _reason(row), "operator": row["operator"]}
             if now < sched_dep + timedelta(minutes=known):
+                if not rfi.place_cached(stops[0]["name"]):
+                    return await _fallback(trip, out, ProviderError(rfi.PROVIDER, f"no board for {stops[0]['name']}"))
                 return {**out, "status": "Not on the departure board yet"}
-            # Gone from the board and its time has passed: it has left.
-            out.update(dep_act=iso(min(now, sched_dep + timedelta(minutes=known))),
-                       dep_delay_now=float(prev.get("dep_delay_now") or known), seen=bool(prev.get("found")))
-        else:
-            out.update(dep_act=prev["dep_act"], dep_delay_now=prev.get("dep_delay_now"), seen=bool(prev.get("seen")))
-        return await _en_route(trip, out, stops, number, prev, now, known, sched_arr)
+            # Off the departure board after its time: it has left, if we watched it there or a board down the line shows it.
+            left = {"dep_act": iso(min(now, sched_dep + timedelta(minutes=known))),
+                    "dep_delay_now": float(prev.get("dep_delay_now") or known)}
+            seen = prev.get("phase") == "departure"
+        res = await _en_route(trip, out, stops, number, prev, now, known, sched_arr, seen)
+        return {**res, **left} if seen or res.get("seen") else res
     except NotConfigured:
         raise
     except ProviderError as exc:
         return await _fallback(trip, out, exc)
 
 
-async def _en_route(trip, out, stops, number, prev, now, known, sched_arr) -> dict:
+async def _en_route(trip, out, stops, number, prev, now, known, sched_arr, seen) -> dict:
     rest = stops[1:]
     lag = timedelta(minutes=known)
     due = [s for s in rest if (s["arr"] or s["dep"]) and (s["arr"] or s["dep"]) + lag >= now - timedelta(minutes=2)]
@@ -239,23 +244,22 @@ async def _en_route(trip, out, stops, number, prev, now, known, sched_arr) -> di
                 "unknown_delay": row["delay"] is None and row["delay_unknown"],
                 "arr_platform": row["platform"] if final else prev.get("arr_platform"),
                 "reason": _reason(row) or prev.get("reason"), "operator": row["operator"] or prev.get("operator")}
-    if sched_arr and out.get("seen") and now >= sched_arr + lag - timedelta(minutes=3) and (
-            prev.get("phase") == "arrival" or now >= sched_arr + lag + timedelta(minutes=10)):
+    if sched_arr and prev.get("phase") == "arrival" and now >= sched_arr + lag - timedelta(minutes=3):
+        # We watched it on the arrival board and it's off it at about its time: it's in.
         arr_act = min(now, sched_arr + lag)
-        res = {**out, "found": True, "phase": "arrived", "status": f"Arrived {_late(known)}", "arr_act": iso(arr_act),
-               "arr_est": iso(arr_act), "arr_delay_now": known, "arr_platform": prev.get("arr_platform")}
-        if prev.get("phase") == "arrival":  # we watched it come in: good enough for the history
-            record(trip, sched_arr, known, now)
-        return res
-    if out.get("seen"):
-        return {**out, "found": True, "phase": prev.get("phase") or "running",
+        record(trip, sched_arr, known, now)
+        return {**out, "found": True, "seen": True, "phase": "arrived", "status": f"Arrived {_late(known)}",
+                "arr_act": iso(arr_act), "arr_est": iso(arr_act), "arr_delay_now": known,
+                "arr_platform": prev.get("arr_platform")}
+    if seen:
+        return {**out, "found": True, "seen": True, "phase": prev.get("phase") or "running",
                 "status": f"On its way, last seen {_late(known)}", "arr_est": prev.get("arr_est") or _shift(sched_arr, known),
                 "arr_delay_now": known, "reason": prev.get("reason")}
-    return {**out, "status": "Left, not on the next station's board yet"}
+    return {**out, "status": "Not on the station boards"}
 
 
 async def _fallback(trip: dict, out: dict, exc: ProviderError) -> dict:
-    """RFI unreachable: use Transitous' real-time times if it has them for this run."""
+    """No RFI board to read: use Transitous' real-time times if it has them for this run."""
     trip_id = ((trip.get("options") or {}).get("it") or {}).get("trip_id")
     if trip_id and transitous.configured():
         try:
