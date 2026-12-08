@@ -193,6 +193,28 @@ def test_diff_alerts_rules():
     assert "arrived" in a[0]["title"] and "Baggage belt 3" in a[0]["message"]
 
 
+def test_back_on_time_is_only_said_when_it_is():
+    flight = {"kind": "flight", "code": "FR8346", "dep_tz": "Europe/London"}
+    s = db.DEFAULT_SETTINGS
+    a, st = live.diff_alerts(flight, {"found": True, "dep_delay_now": 25, "dep_est": "2026-12-03T06:50:00Z"}, {}, s)
+    assert "delayed 25 min" in a[0]["title"]
+    a, st = live.diff_alerts(flight, {"found": True, "dep_delay_now": 14}, st, s)
+    assert a == []  # under the alert threshold, still 14 minutes late
+    a, st = live.diff_alerts(flight, {"found": True, "dep_delay_now": 3}, st, s)
+    assert [x["title"] for x in a] == ["✅ FR8346 is back on time"]
+    assert live.diff_alerts(flight, {"found": True, "dep_delay_now": 0}, st, s)[0] == []
+    # A train expected 10 minutes late whose board then says just "Delayed": the delay is unknown, not gone.
+    train = {"kind": "uk_rail", "code": None, "dep_name": "Ashby", "arr_name": "Brill", "dep_tz": "Europe/London"}
+    a, st = live.diff_alerts(train, {"found": True, "dep_delay_now": 10, "dep_est": "2026-12-03T10:25:00Z"}, {}, s)
+    assert "delayed 10 min" in a[0]["title"]
+    a, st = live.diff_alerts(train, {"found": True, "dep_delay_now": None, "unknown_delay": True}, st, s)
+    assert [x["title"] for x in a] == ["⏱ Ashby → Brill is delayed"]
+    a, st = live.diff_alerts(train, {"found": True, "dep_delay_now": 12, "dep_est": "2026-12-03T10:27:00Z"}, st, s)
+    assert a == []  # the delay it already told you about
+    a, st = live.diff_alerts(train, {"found": True, "dep_delay_now": 0}, st, s)
+    assert [x["title"] for x in a] == ["✅ Ashby → Brill is back on time"]
+
+
 # ------------------------------------------------------------------ UK rail
 
 def test_uk_rail_history_and_live(client, mock):

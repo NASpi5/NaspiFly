@@ -177,15 +177,18 @@ def diff_alerts(trip: dict, live: dict, state: dict, settings: dict) -> tuple[li
     departed = bool(live.get("dep_act"))
     if not departed:
         d = live.get("dep_delay_now")
+        told = state.get("bucket", 0)
         bucket = int((d - threshold) // step) + 1 if d is not None and d >= threshold else 0
-        if bucket > state.get("bucket", 0):
+        on_time = d is not None and d < 5
+        if bucket > told:
             alerts.append({"title": f"⏱ {name} delayed {int(round(d))} min",
                            "message": f"Now expected {_hhmm(live.get('dep_est'), trip.get('dep_tz'))}."
                                       + (f" Reason: {live['reason']}" if live.get("reason") else ""),
                            "priority": 4, "tags": ["hourglass"]})
-        elif bucket == 0 and state.get("bucket", 0) > 0:
+        elif on_time and not bucket and told:
             alerts.append({"title": f"✅ {name} is back on time", "message": "", "priority": 3, "tags": ["white_check_mark"]})
-        new["bucket"] = bucket
+        # A delay that is unknown, or under the alert threshold without being on time, leaves what you were told standing.
+        new["bucket"] = bucket if bucket or on_time else told
         if live.get("unknown_delay") and not state.get("unknown_delay"):
             alerts.append({"title": f"⏱ {name} is delayed", "message": "No new time yet.", "priority": 4,
                            "tags": ["hourglass"]})
