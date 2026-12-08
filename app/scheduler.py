@@ -74,8 +74,8 @@ def upcoming_trips(now, days_back=1, days_ahead=60) -> list[dict]:
 async def poll_live(now=None, force_trip: int | None = None) -> None:
     now = now or now_utc()
     settings = db.get_settings()
-    for trip in upcoming_trips(now, days_back=1, days_ahead=1):
-        inside, cadence = live.window(trip, now)
+    for trip in upcoming_trips(now, days_back=2, days_ahead=1):
+        inside, cadence = live.window(trip, now, live.get_cached(trip["id"]))
         if force_trip is None and not inside:
             continue
         if force_trip is not None and trip["id"] != force_trip:

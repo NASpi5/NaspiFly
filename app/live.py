@@ -13,11 +13,19 @@ from .util import iso, minutes_between, now_utc, parse_dt, tz
 log = logging.getLogger("puntuale.live")
 
 
-def window(trip: dict, now=None) -> tuple[bool, int]:
-    """(inside live window?, polling cadence in seconds)."""
+def arrival(trip: dict, lv: dict | None = None):
+    """When the trip gets in: the timetable, or the last live status `lv` when that says later."""
+    arr = parse_dt(trip.get("sched_arr")) or parse_dt(trip["sched_dep"]) + timedelta(hours=2)
+    lv = lv or {}
+    known = parse_dt(lv.get("arr_act") or lv.get("arr_est") or lv.get("arr_sched"))
+    return max(arr, known) if known else arr
+
+
+def window(trip: dict, now=None, lv: dict | None = None) -> tuple[bool, int]:
+    """(inside live window?, polling cadence in seconds). A trip running late stays inside until it's in."""
     now = now or now_utc()
     dep = parse_dt(trip["sched_dep"])
-    arr = parse_dt(trip.get("sched_arr")) or dep + timedelta(hours=3)
+    arr = arrival(trip, lv)
     if trip["kind"] == "flight":
         inside = dep - timedelta(hours=4) <= now <= arr + timedelta(minutes=90)
         cadence = 600 if now <= dep + timedelta(minutes=30) else 1200

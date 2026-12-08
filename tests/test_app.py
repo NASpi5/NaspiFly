@@ -131,6 +131,51 @@ def test_live_flight_alerts(client, mock):
     assert len(mock.ntfy) == n
 
 
+def _late_flight(sched_dep, sched_arr, lands):
+    """A flight that should have landed at sched_arr and is now expected at `lands`."""
+    tid = db.save_trip({
+        "kind": "flight", "code": "FR8346", "airline_icao": "RYR", "dep_code": "STN", "arr_code": "BRI",
+        "dep_name": "London Stansted", "arr_name": "Bari", "dep_tz": "Europe/London", "arr_tz": "Europe/Rome",
+        "sched_dep": iso(sched_dep), "sched_arr": iso(sched_arr), "local_date": sched_dep.date().isoformat(),
+        "checklist": [], "options": {},
+    })
+    live.store(tid, {"source": "flightaware", "found": True, "status": "En Route / Delayed",
+                     "dep_act": iso(lands - timedelta(hours=3)), "arr_sched": iso(sched_arr), "arr_est": iso(lands)})
+    return tid
+
+
+def test_late_flight_is_followed_until_it_lands(client, mock):
+    now = now_utc()
+    # Due two and a half hours ago, now expected in half an hour.
+    tid = _late_flight(now - timedelta(hours=5, minutes=30), now - timedelta(hours=2, minutes=30), now + timedelta(minutes=30))
+    t = client.get(f"/api/trips/{tid}").json()
+    assert t["state"] == "live" and t["live"]["arr_est"] == iso(now + timedelta(minutes=30))
+    assert client.get(f"/api/trips/{tid}/live").json()["in_window"] is True
+    scheduler._last_live.clear()
+    asyncio.run(scheduler.poll_live())
+    assert len([c for c in mock.calls if c.url.host == "aeroapi.flightaware.com"]) == 1
+    # An overnight delay: it was due yesterday and still hasn't landed.
+    late = _late_flight(now - timedelta(hours=30), now - timedelta(hours=27), now + timedelta(minutes=30))
+    assert client.get(f"/api/trips/{late}").json()["state"] == "live"
+    asyncio.run(scheduler.poll_live())
+    assert len([c for c in mock.calls if c.url.host == "aeroapi.flightaware.com"]) == 2
+
+
+def test_live_window_ends_with_the_trip():
+    now = now_utc()
+    trip = {"kind": "flight", "sched_dep": iso(now - timedelta(hours=6)), "sched_arr": iso(now - timedelta(hours=3))}
+    assert live.window(trip, now)[0] is False  # on time: over 90 min after it landed
+    assert live.window(trip, now, {"arr_est": iso(now + timedelta(minutes=10))})[0] is True
+    assert live.window(trip, now, {"arr_act": iso(now - timedelta(minutes=80))})[0] is True
+    assert live.window(trip, now, {"arr_act": iso(now - timedelta(minutes=100))})[0] is False
+    # An early arrival doesn't end it before the timetable does.
+    soon = {"kind": "flight", "sched_dep": iso(now - timedelta(hours=3)), "sched_arr": iso(now - timedelta(minutes=30))}
+    assert live.window(soon, now, {"arr_act": iso(now - timedelta(hours=2))})[0] is True
+    train = {"kind": "uk_rail", "sched_dep": iso(now - timedelta(minutes=90)), "sched_arr": iso(now - timedelta(minutes=40))}
+    assert live.window(train, now)[0] is False
+    assert live.window(train, now, {"arr_est": iso(now + timedelta(minutes=5))})[0] is True
+
+
 def test_diff_alerts_rules():
     trip = {"kind": "flight", "code": "FR8346", "dep_tz": "Europe/London"}
     s = db.DEFAULT_SETTINGS

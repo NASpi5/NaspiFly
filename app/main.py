@@ -354,11 +354,11 @@ async def _after_save(trip_id: int) -> dict:
 def _trip_out(trip: dict, full: bool = False) -> dict:
     out = dict(trip)
     now = now_utc()
-    dep = parse_dt(trip["sched_dep"])
-    arr = parse_dt(trip.get("sched_arr")) or dep + timedelta(hours=2)
-    out["state"] = "past" if arr < now - timedelta(hours=1) else ("live" if live.window(trip, now)[0] else "upcoming")
+    lv = live.get_cached(trip["id"])
+    out["state"] = "past" if live.arrival(trip, lv) < now - timedelta(hours=1) else \
+        ("live" if live.window(trip, now, lv)[0] else "upcoming")
     out["verdict"] = (trip.get("options") or {}).get("verdict")
-    out["live"] = live.get_cached(trip["id"]) if out["state"] != "upcoming" else None
+    out["live"] = lv if out["state"] != "upcoming" else None
     nxt = db.row("SELECT kind, title, due FROM reminders WHERE trip_id=? AND status='pending' AND enabled=1 "
                  "ORDER BY due LIMIT 1", (trip["id"],))
     out["next_reminder"] = nxt
@@ -572,8 +572,9 @@ async def trip_live(tid: int, refresh: bool = False):
         raise HTTPException(404, "Trip not found")
     if refresh:
         await scheduler.poll_live(force_trip=tid)
-    inside, cadence = live.window(trip)
-    return {"live": live.get_cached(tid), "in_window": inside, "cadence_s": cadence}
+    lv = live.get_cached(tid)
+    inside, cadence = live.window(trip, lv=lv)
+    return {"live": lv, "in_window": inside, "cadence_s": cadence}
 
 
 @app.get("/api/trips/{tid}/routes")
