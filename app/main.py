@@ -23,6 +23,7 @@ from .providers.http import ProviderError, aclose, json_body, request
 from .util import haversine_km, iso, local_span, now_utc, parse_dt, parse_hhmm, tz
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)  # at INFO it logs every request URL: keys, places, flights
 log = logging.getLogger("puntuale")
 STATIC = Path(__file__).resolve().parent.parent / "static"
 mimetypes.add_type("application/manifest+json", ".webmanifest")

@@ -399,6 +399,14 @@ def test_bad_reminder_time_is_refused_when_it_is_set(client, mock, caplog):
     _flight(client, future_day(6), "AZ201", "LCY", "LIN", "10:05", "12:55")  # trips can still be saved
 
 
+def test_request_urls_stay_out_of_the_log(client, mock, caplog):
+    import logging
+    caplog.set_level(logging.INFO)
+    client.get("/api/search/places?q=Liverpool Street")
+    assert any(c.url.host == "api.transitous.org" for c in mock.calls)
+    assert [r.getMessage() for r in caplog.records if r.name == "httpx"] == []
+
+
 def test_switches_in_the_environment_read_alike(monkeypatch):
     from app import config
     for value, on in (("1", True), ("true", True), ("0", False), ("off", False), ("False", False)):
