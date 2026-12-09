@@ -122,17 +122,6 @@ empty until the repo is public; London routing (TfL) works without it.
 
 ## Troubleshooting
 
-Raw provider answers, to compare with what the app shows (from the server):
-
-```sh
-curl -s 'http://127.0.0.1:8330/api/debug/flightaware?ident=RYR8346' | head -c 2000
-curl -s 'http://127.0.0.1:8330/api/debug/aerodatabox?number=FR8346&delays=1'
-curl -s 'http://127.0.0.1:8330/api/debug/hsp?from=LST&to=SSD&from_time=0440&to_time=0441&from_date=2026-11-01&to_date=2026-11-27&days=WEEKDAY'
-curl -s 'http://127.0.0.1:8330/api/debug/ldb?crs=LST&to=SSD'
-curl -s 'http://127.0.0.1:8330/api/debug/rfi?station=Bari%20Centrale&arrivals=1'
-curl -s 'http://127.0.0.1:8330/api/debug/it-train?number=2549&date=2026-12-04&from=Bari%20Centrale'
-```
-
 The Rail Data Marketplace gateway is slow at times and allows ~1 request/second; HSP calls are spaced and
 retried, and per-run details load in the background.
 

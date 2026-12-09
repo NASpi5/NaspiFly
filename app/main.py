@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import booking, config, db, italy, itinerary, live, livemap, lookup, photos, refdata, reminders, routing, scheduler, stats, tickets
-from .providers import aerodatabox, flightaware, hsp, ldb, ntfy, rfi, tfl, transitous
+from .providers import aerodatabox, flightaware, hsp, ldb, ntfy, rfi, transitous
 from .providers.http import ProviderError, aclose, request
 from .util import haversine_km, iso, local_to_utc, now_utc, parse_dt, tz
 
@@ -689,61 +689,6 @@ def wipe(body: Wipe):
         db.execute(f"DELETE FROM {t}")
     photos.wipe()  # they'd still say where you went
     return {"ok": True}
-
-
-# ---------------------------------------------------------------- raw provider output, for debugging parsers
-
-@app.get("/api/debug/{provider}")
-async def debug(provider: str, req: Request):
-    q = dict(req.query_params)
-    if provider == "flightaware":
-        return {"flights": await flightaware.flights(q["ident"])}
-    if provider == "aerodatabox":
-        if q.get("delays"):
-            return await aerodatabox.delay_stats(q["number"]) or {}
-        base, headers = aerodatabox._endpoint()
-        resp = await request_raw("aerodatabox", f"{base}/flights/number/{q['number']}/{q['date']}", headers,
-                                 aerodatabox.STATUS_UNITS)
-        return resp
-    if provider == "hsp":
-        m = await hsp.service_metrics(q["from"], q["to"], q["from_time"], q["to_time"], q["from_date"], q["to_date"],
-                                      q.get("days", "WEEKDAY"))
-        return m
-    if provider == "hsp-details":
-        return await hsp.service_details(q["rid"])
-    if provider == "ldb":
-        return await ldb.board(q["crs"], q.get("to"))
-    if provider == "rfi":
-        p = await rfi.place(q["station"])
-        if not p:
-            raise HTTPException(404, "station not in RFI's list")
-        rows = await rfi.board(p[0], q.get("arrivals") in ("1", "true"))
-        if q.get("number"):
-            rows = [r for r in [rfi.find(rows, q["number"])] if r]
-        return {"place": p, "rows": rows}
-    if provider == "it-train":
-        return await lookup.lookup_it_train(q["number"], q["date"], q.get("from_id"), q.get("from"))
-    if provider == "tfl":
-        f, t = q["from"].split(","), q["to"].split(",")
-        return {"journeys": await tfl.journeys(f[0], f[1], t[0], t[1], now_utc())}
-    if provider == "transitous":
-        async def point(v: str):
-            if len(v) == 3 and v.isalpha():  # an airport code: route from its station, as trips do
-                ap = refdata.airport(v)
-                if not ap:
-                    raise HTTPException(400, f"unknown airport {v}")
-                return await routing.airport_access(v, ap["lat"], ap["lon"])
-            a, b = v.split(",")
-            return float(a), float(b)
-        f, t = await point(q["from"]), await point(q["to"])
-        return {"from": f, "to": t, "itineraries": await transitous.plan(f[0], f[1], t[0], t[1], now_utc())}
-    raise HTTPException(404, "unknown provider")
-
-
-async def request_raw(provider: str, url: str, headers: dict, units: int = 1):
-    resp = await request(provider, "GET", url, headers=headers)
-    db.add_usage(provider, units, 0)
-    return resp.json() if resp.content.strip() else {}
 
 
 # ---------------------------------------------------------------- the app itself
