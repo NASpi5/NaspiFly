@@ -161,6 +161,18 @@ function serviceLabel(t) {
 let viewNo = 0;
 function stillHere() { const mine = viewNo; return () => mine === viewNo; }
 
+/* Deleting takes two taps: the first changes the label for 4 s, a second tap within that time does it. */
+function twoTap(btn, armedHtml, act) {
+  const label = btn.innerHTML;
+  let timer = null;
+  const rest = () => { clearTimeout(timer); timer = null; btn.innerHTML = label; };
+  btn.addEventListener("click", () => {
+    if (timer) { rest(); act(); return; }
+    btn.innerHTML = armedHtml;
+    timer = setTimeout(rest, 4000);
+  });
+}
+
 function clearTimers() { state.timers.forEach(clearInterval); state.timers = []; }
 
 /* ---------------------------------------------------------------- chrome */
@@ -774,12 +786,8 @@ function bookingIssues(t) {
 }
 function bindIssues(t) {
   $$("[data-fix]").forEach((b) => {
-    let armed = false;
-    b.addEventListener("click", async () => {
-      const x = t.booking_issues[+b.dataset.fix], a = x.action;
-      if (a.method === "DELETE" && !armed) {
-        armed = true; b.textContent = "Tap again to delete"; setTimeout(() => { armed = false; b.textContent = a.label; }, 4000); return;
-      }
+    const a = t.booking_issues[+b.dataset.fix].action;
+    const fix = async () => {
       b.disabled = true;
       try {
         if (a.method === "DELETE") { await api(`/trips/${a.trip_id}`, { method: "DELETE" }); await forgetCached(a.trip_id); }
@@ -787,7 +795,8 @@ function bindIssues(t) {
         toast(a.method === "DELETE" ? "Deleted" : "Moved");
         if (a.method === "DELETE" && a.trip_id === t.id) location.hash = "#/"; else route();
       } catch (e) { toast(e.message); b.disabled = false; }
-    });
+    };
+    if (a.method === "DELETE") twoTap(b, "Tap again to delete", fix); else b.addEventListener("click", fix);
   });
 }
 
@@ -1181,9 +1190,7 @@ function renderDetails(t) {
     if ($("#d-at").value && $("#d-at").value !== la) body.arr_time = $("#d-at").value;
     try { await api(`/trips/${t.id}`, { method: "PUT", body }); toast("Changes saved"); route(); } catch (e) { toast(e.message); }
   });
-  let armed = false;
-  $("#d-del").addEventListener("click", async (e) => {
-    if (!armed) { armed = true; e.currentTarget.innerHTML = `${ic("delete", "sm")} Tap again to delete`; setTimeout(() => { armed = false; }, 4000); return; }
+  twoTap($("#d-del"), `${ic("delete", "sm")} Tap again to delete`, async () => {
     try { await api(`/trips/${t.id}`, { method: "DELETE" }); } catch (err) { toast(err.message); return; }
     await forgetCached(t.id); toast("Trip deleted"); location.hash = "#/";
   });
@@ -1327,9 +1334,7 @@ async function viewSettings() {
   $("#e-export").addEventListener("click", () => { window.location.href = "/api/export?download=1"; });
   const srv = $("#a-server");
   if (srv) srv.addEventListener("click", () => window.PuntualeApp.changeServer());
-  let armed = false;
-  $("#e-wipe").addEventListener("click", async (e) => {
-    if (!armed) { armed = true; e.currentTarget.textContent = "Tap again: deletes all trips"; setTimeout(() => { armed = false; }, 4000); return; }
+  twoTap($("#e-wipe"), "Tap again: deletes all trips", async () => {
     try { await api("/wipe", { method: "POST", body: { confirm: "DELETE" } }); await forgetCached(); toast("All data deleted"); state.places = []; location.hash = "#/"; }
     catch (err) { toast(err.message); }
   });
