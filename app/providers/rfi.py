@@ -13,7 +13,7 @@ from .. import config, db
 from .http import NotConfigured, ProviderError, request
 
 PROVIDER = "rfi"
-STATIONS_KEY = "rfi-stations-v1"
+STATIONS_KEY = "rfi-stations-v2"  # bumped when norm() changes: the names are stored normalised
 STATIONS_MAX_AGE_S = 30 * 86400
 BOARD_MAX_AGE_S = 60
 _ABBR = (("C.LE", "CENTRALE"), ("P.TA", "PORTA"), ("P.ZZA", "PIAZZA"), ("STAZ.", "STAZIONE"))
@@ -28,7 +28,8 @@ def configured() -> bool:
 
 def norm(name: str | None) -> str:
     """'FIRENZE S.MARIA NOVELLA' and 'Firenze Santa Maria Novella' -> 'FIRENZE S MARIA NOVELLA'."""
-    s = re.sub(r"[`'’]", "", (name or "").upper())
+    s = re.sub(r"\bSANT[`'’]", "S ", (name or "").upper())  # Sant'Agata is S.AGATA on the boards
+    s = re.sub(r"[`'’]", "", s)
     for short, full in _ABBR:
         s = s.replace(short, full + " ")
     return " ".join("S" if w in _SAINTS else w for w in re.sub(r"[^A-Z0-9]+", " ", s).split())

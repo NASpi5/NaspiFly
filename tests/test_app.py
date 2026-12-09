@@ -443,6 +443,8 @@ def test_rfi_station_names_match_timetable_names(client, mock):
 
     assert m("BARI CENTRALE") == "BARI CENTRALE" and m("Gioia Del Colle") == "GIOIA DEL COLLE"
     assert m("FIRENZE S.MARIA NOVELLA") == "FIRENZE SANTA MARIA NOVELLA"
+    assert rfi.norm("Sant'Agata di Militello") == rfi.norm("S.AGATA DI MILITELLO") == "S AGATA DI MILITELLO"
+    assert rfi.norm("Reggio nell'Emilia") == rfi.norm("REGGIO NELL`EMILIA")
     assert m("CIVITANOVA MARCHE") == "CIVITANOVA MARCHE-MONTEGRANARO"
     assert m("Rho Fiera Milano") == "RHO FIERA"
     assert m("Trieste Aeroporto") == "TRIESTE AIRPORT"
