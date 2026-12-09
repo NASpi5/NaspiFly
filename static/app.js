@@ -1076,11 +1076,14 @@ function renderReminders(t) {
     <div class="actions"><button class="btn tonal" id="r-add">${ic("add")} Add reminder</button></div></div>`);
   $("#r-when").addEventListener("change", () => { $("#r-at-wrap").hidden = $("#r-when").value !== "custom"; });
   $$("[data-rem]", el).forEach((cb) => cb.addEventListener("change", async () => {
-    try { await api(`/reminders/${cb.dataset.rem}`, { method: "PUT", body: { enabled: cb.checked } }); toast(cb.checked ? "Reminder on" : "Reminder off"); }
-    catch (e) { toast(e.message); cb.checked = !cb.checked; }
+    try {
+      await api(`/reminders/${cb.dataset.rem}`, { method: "PUT", body: { enabled: cb.checked } });
+      t.reminders.find((r) => String(r.id) === cb.dataset.rem).enabled = cb.checked ? 1 : 0;
+      toast(cb.checked ? "Reminder on" : "Reminder off");
+    } catch (e) { toast(e.message); cb.checked = !cb.checked; }
   }));
   $$("[data-del-rem]", el).forEach((b) => b.addEventListener("click", async () => {
-    await api(`/reminders/${b.dataset.delRem}`, { method: "DELETE" });
+    try { await api(`/reminders/${b.dataset.delRem}`, { method: "DELETE" }); } catch (e) { toast(e.message); return; }
     t.reminders = t.reminders.filter((r) => String(r.id) !== b.dataset.delRem); renderReminders(t);
   }));
   $("#r-add").addEventListener("click", async () => {
@@ -1137,7 +1140,7 @@ function renderDetails(t) {
   stayField(stay);
   $("#d-live").addEventListener("change", async (e) => {
     try { await api(`/trips/${t.id}`, { method: "PUT", body: { live_alerts: e.target.checked } }); toast(e.target.checked ? "Live alerts on" : "Live alerts off"); }
-    catch (err) { toast(err.message); }
+    catch (err) { toast(err.message); e.target.checked = !e.target.checked; }
   });
   $("#d-save").addEventListener("click", async () => {
     const body = { booking_ref: $("#d-ref").value, seat: $("#d-seat").value, notes: $("#d-notes").value };
@@ -1153,7 +1156,8 @@ function renderDetails(t) {
   let armed = false;
   $("#d-del").addEventListener("click", async (e) => {
     if (!armed) { armed = true; e.currentTarget.innerHTML = `${ic("delete", "sm")} Tap again to delete`; setTimeout(() => { armed = false; }, 4000); return; }
-    await api(`/trips/${t.id}`, { method: "DELETE" }); await forgetCached(t.id); toast("Trip deleted"); location.hash = "#/";
+    try { await api(`/trips/${t.id}`, { method: "DELETE" }); } catch (err) { toast(err.message); return; }
+    await forgetCached(t.id); toast("Trip deleted"); location.hash = "#/";
   });
 }
 
@@ -1272,7 +1276,10 @@ async function viewSettings() {
     try { await api("/places", { method: "POST", body: { name, lat: picked.lat, lon: picked.lon, is_home: $("#p-home").checked } }); toast("Place saved"); viewSettings(); }
     catch (e) { toast(e.message); }
   });
-  $$("[data-del-place]").forEach((b) => b.addEventListener("click", async () => { await api(`/places/${b.dataset.delPlace}`, { method: "DELETE" }); viewSettings(); }));
+  $$("[data-del-place]").forEach((b) => b.addEventListener("click", async () => {
+    try { await api(`/places/${b.dataset.delPlace}`, { method: "DELETE" }); } catch (e) { toast(e.message); return; }
+    viewSettings();
+  }));
 
   $("#s-save").addEventListener("click", async () => {
     const lines = (id) => $(id).value.split("\n").map((x) => x.trim()).filter(Boolean);
