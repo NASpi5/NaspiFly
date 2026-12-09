@@ -389,18 +389,26 @@ function extrasHtml(kind) {
     <div class="actions"><button class="btn block" id="x-save">${ic("check")} Save trip</button></div>
   </div>`;
 }
+/* "Staying at": a place counts once it is picked from the suggestions; typing again drops the pick. */
+function stayField(input) {
+  input.addEventListener("input", () => { delete input.dataset.lat; delete input.dataset.lon; });
+  typeahead(input, placeFetch, placeRender, (p) => { input.value = p.name; input.dataset.lat = p.lat; input.dataset.lon = p.lon; });
+}
+const stayPicked = (input) => (input.dataset.lat ? { name: input.value, lat: +input.dataset.lat, lon: +input.dataset.lon } : null);
+const STAY_PICK = "Pick where you're staying from the suggestions, or clear the field.";
+
 function collectExtras() {
   const stayEl = $("#x-stay");
+  if (stayEl.value.trim() && !stayEl.dataset.lat) throw new Error(STAY_PICK);
   return {
     booking_ref: ($("#x-ref") || {}).value || null,
     seat: ($("#x-seat") || {}).value || null,
     notes: ($("#x-notes") || {}).value || null,
-    stay: stayEl && stayEl.dataset.lat ? { name: stayEl.value, lat: +stayEl.dataset.lat, lon: +stayEl.dataset.lon } : null,
+    stay: stayPicked(stayEl),
   };
 }
 function bindExtras(saveFn) {
-  const stay = $("#x-stay");
-  typeahead(stay, placeFetch, placeRender, (p) => { stay.value = p.name; stay.dataset.lat = p.lat; stay.dataset.lon = p.lon; });
+  stayField($("#x-stay"));
   $("#x-save").addEventListener("click", async (e) => {
     const btn = e.currentTarget;
     btn.disabled = true;
@@ -1126,7 +1134,7 @@ function renderDetails(t) {
       <label class="switch"><input type="checkbox" id="d-live" ${liveOn ? "checked" : ""}><span></span></label></li></ul>
     <div class="actions"><button class="btn danger" id="d-del">${ic("delete", "sm")} Delete trip</button><button class="btn" id="d-save">Save changes</button></div></div>`);
   const stay = $("#d-stay");
-  typeahead(stay, placeFetch, placeRender, (p) => { stay.value = p.name; stay.dataset.lat = p.lat; stay.dataset.lon = p.lon; });
+  stayField(stay);
   $("#d-live").addEventListener("change", async (e) => {
     try { await api(`/trips/${t.id}`, { method: "PUT", body: { live_alerts: e.target.checked } }); toast(e.target.checked ? "Live alerts on" : "Live alerts off"); }
     catch (err) { toast(err.message); }
@@ -1134,8 +1142,9 @@ function renderDetails(t) {
   $("#d-save").addEventListener("click", async () => {
     const body = { booking_ref: $("#d-ref").value, seat: $("#d-seat").value, notes: $("#d-notes").value };
     if ($("#d-num") && $("#d-num").value.trim() && $("#d-num").value.trim().toUpperCase() !== String(t.code || "").toUpperCase()) body.number = $("#d-num").value.trim();
-    if (stay.dataset.lat) body.stay = { name: stay.value, lat: +stay.dataset.lat, lon: +stay.dataset.lon };
-    else if (!stay.value.trim() && t.stay_name) body.clear_stay = true;
+    if (stayPicked(stay)) body.stay = stayPicked(stay);
+    else if (!stay.value.trim()) { if (t.stay_name) body.clear_stay = true; }
+    else if (stay.value !== (t.stay_name || "")) { toast(STAY_PICK); return; }
     if ($("#d-date").value !== lp.date) body.date = $("#d-date").value;
     if ($("#d-dt").value && $("#d-dt").value !== lp.time) body.dep_time = $("#d-dt").value;
     if ($("#d-at").value && $("#d-at").value !== la) body.arr_time = $("#d-at").value;
