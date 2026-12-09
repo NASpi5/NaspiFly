@@ -107,16 +107,10 @@ public class MainActivity extends Activity {
             return;
         }
         Uri data = intent != null ? intent.getData() : null;
-        if (data != null) {
-            if ("puntuale".equals(data.getScheme())) {
-                String frag = data.getEncodedFragment();
-                load(base + "/" + (frag != null ? "#" + frag : ""));
-                return;
-            }
-            if (isOurs(data)) {
-                load(data.toString());
-                return;
-            }
+        if (data != null && "puntuale".equals(data.getScheme())) {
+            String frag = data.getEncodedFragment();
+            load(base + "/" + (frag != null ? "#" + frag : ""));
+            return;
         }
         if (firstStart) {
             load(base + "/");
