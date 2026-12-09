@@ -3,13 +3,18 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from app import db, live, refdata, reminders, scheduler, stats
-from app.util import hhmm_delay, iso, now_utc, parse_dt, parse_timespan
+from app.util import hhmm_delay, iso, local_to_utc, now_utc, parse_dt, parse_timespan
 
 UTC = timezone.utc
 
 
 def future_day(days=7):
     return (datetime.now(UTC) + timedelta(days=days)).date().isoformat()
+
+
+def london(day, hhmm):
+    """A London clock time on `day` as the app stores it (UTC), summer or winter."""
+    return iso(local_to_utc(day, hhmm, "Europe/London"))
 
 
 # ------------------------------------------------------------------ pure helpers
@@ -352,8 +357,8 @@ def test_uk_train_arriving_after_midnight(client, mock):
                                                  "subsequentCallingPoints": [{"callingPoint": [
                                                      {"crs": "SSD", "st": "00:37", "et": "00:41"}]}]}]}
     lv = asyncio.run(live.poll(db.get_trip(r.json()["id"])))
-    assert lv["dep_est"] == f"{day}T23:50:00Z"
-    assert (lv["arr_sched"], lv["arr_est"]) == (f"{future_day(2)}T00:37:00Z", f"{future_day(2)}T00:41:00Z")
+    assert lv["dep_est"] == london(day, "23:50")
+    assert (lv["arr_sched"], lv["arr_est"]) == (london(future_day(2), "00:37"), london(future_day(2), "00:41"))
 
 
 def test_failures_are_said_not_swallowed(client, mock, monkeypatch, caplog):
@@ -702,7 +707,7 @@ def test_leave_by_prefers_the_obvious_route(client, mock, monkeypatch):
         legs = [{"mode": "walk", "line": "", "minutes": walks[0]}]
         legs += [{"mode": "bus" if x in bus else "subway", "line": x, "minutes": 10} for x in lines]
         legs += [{"mode": "walk", "line": "", "minutes": w} for w in walks[1:]]
-        return {"start": f"{day}T{start}:00Z", "end": f"{day}T{end}:00Z", "minutes": mins, "legs": legs,
+        return {"start": london(day, start), "end": london(day, end), "minutes": mins, "legs": legs,
                 "transfers": len(lines) - 1}
 
     # The shape of TfL's answer for such a journey: its quickest three, then rail only.
@@ -720,13 +725,13 @@ def test_leave_by_prefers_the_obvious_route(client, mock, monkeypatch):
     monkeypatch.setattr(routing, "route", fake_route)
     monkeypatch.setattr(routing, "airport_access", access)
     best = asyncio.run(routing.getting_there(trip, 120))["best"]
-    assert routing.signature(best) == ("Northern", "DLR") and best["start"] == f"{day}T07:10:00Z"
+    assert routing.signature(best) == ("Northern", "DLR") and best["start"] == london(day, "07:10")
     assert [routing.signature(o) for o in routing.rank(options)][0] == ("Northern", "DLR")
     # The refresh button works the time to leave out again (a stored one may predate a better route).
     db.merge_options(trip["id"], {"leave": {"at": f"{day}T07:11:00Z", "legs": [{"mode": "rail", "line": "Windrush"}]}})
     client.get(f"/api/trips/{trip['id']}/routes?refresh=1")
     leave = db.get_trip(trip["id"])["options"]["leave"]
-    assert [x["line"] for x in leave["legs"]] == ["Northern", "DLR"] and leave["at"] == f"{day}T07:10:00Z"
+    assert [x["line"] for x in leave["legs"]] == ["Northern", "DLR"] and leave["at"] == london(day, "07:10")
 
 
 def test_tfl_asks_for_rail_options_too(client, mock):
@@ -756,11 +761,11 @@ def test_routes_home_and_centre(client, mock):
                                         "dep_time": "06:25", "arr_time": "10:05"})
     t = r.json()
     leave = t["options"]["leave"]
-    # departs 06:25 (GMT), be at the airport 120 min early -> arrive by 04:25 -> TfL: 03:20 -> 04:12
-    assert leave["at"] == f"{day}T03:20:00Z" and leave["summary"] == "Central + Stansted Express"
+    # departs 06:25, be at the airport 120 min early -> arrive by 04:25 -> TfL: 03:20 -> 04:12 (London time)
+    assert leave["at"] == london(day, "03:20") and leave["summary"] == "Central + Stansted Express"
     assert leave["estimated"] is False
     lv = next(x for x in t["reminders"] if x["kind"] == "leave")
-    assert lv["due"] == f"{day}T03:10:00Z" and lv["title"].startswith("Leave by 03:20 for")
+    assert lv["due"] == london(day, "03:10") and lv["title"].startswith("Leave by 03:20 for")
     rt = client.get(f"/api/trips/{t['id']}/routes").json()
     centre = next(x for x in rt["onward"]["routes"] if x["kind"] == "centre")
     assert centre["provider"] == "transitous" and centre["label"] == "Bari centre"
@@ -940,7 +945,7 @@ def test_disabled_reminder_kinds_stay_disabled_after_edit(client, mock):
     nb2 = next(x for x in t2["reminders"] if x["kind"] == "night_before")
     assert nb2["enabled"] == 0
     dep = next(x for x in t2["reminders"] if x["kind"] == "departing_soon")
-    assert dep["due"].endswith("T04:50:00Z")
+    assert dep["due"] == london(t["local_date"], "04:50")
 
 
 def test_pushes_are_sent_once_ntfy_is_back(client, mock, monkeypatch):
@@ -1068,7 +1073,7 @@ def test_leave_estimate_keeps_route_shape(client, mock):
                                         "dep_time": "06:25"}).json()
     leave = t["options"]["leave"]
     assert leave["estimated"] is True and leave["summary"] == "Central + Stansted Express"
-    assert leave["at"] == f"{day}T03:33:00Z" and leave["minutes"] == 52
+    assert leave["at"] == london(day, "03:33") and leave["minutes"] == 52
 
 
 def test_failed_route_search_is_not_kept_for_hours(client, mock, monkeypatch):
