@@ -942,6 +942,12 @@ def test_editing_a_trip_updates_what_was_worked_out_from_it(client, mock):
     assert [iso(s["dep"] or s["arr"]) for s in italy.route(moved)] == [moved["sched_dep"], moved["sched_arr"]]
 
 
+def test_leave_by_time_is_in_the_departure_time_zone():
+    trip = {"id": 1, "kind": "flight", "code": "FR4701", "dep_name": "Bari", "dep_tz": "Europe/Rome",
+            "sched_dep": "2026-12-03T17:30:00Z", "options": {"leave": {"at": "2026-12-03T14:10:00Z"}}}
+    assert reminders.render({"kind": "leave"}, trip)["title"] == "Leave by 15:10 for Bari"
+
+
 def test_afternoon_departure_gets_morning_reminder():
     trip = {"kind": "flight", "sched_dep": "2026-12-03T17:30:00Z", "dep_tz": "Europe/London", "options": {}}
     plan = reminders.plan_auto(trip, db.DEFAULT_SETTINGS)

@@ -122,7 +122,7 @@ def render(rem: dict, trip: dict, stats_line: str = "", live: dict | None = None
         tags.append("ticket")
     elif kind == "leave":
         leave = (trip.get("options") or {}).get("leave") or {}
-        at = fmt_local(leave.get("at"), config.HOME_TZ) if leave.get("at") else None
+        at = fmt_local(leave.get("at"), zone_dep) if leave.get("at") else None
         title = f"Leave {'by ' + at if at else 'soon'} for {where}"
         if leave.get("summary"):
             lines.append(f"{leave['summary']} ({fmt_minutes(leave.get('minutes'))})")
