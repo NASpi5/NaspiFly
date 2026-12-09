@@ -1,8 +1,11 @@
 import asyncio
 import time
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
-from app import db, live, refdata, reminders, scheduler, stats
+from app import config, db, italy, live, refdata, reminders, routing, scheduler, stats
+from app.providers import rfi, tfl, transitous
+from app.providers.http import ProviderError
 from app.util import hhmm_delay, iso, local_to_utc, now_utc, parse_dt, parse_timespan
 
 UTC = timezone.utc
@@ -10,6 +13,10 @@ UTC = timezone.utc
 
 def future_day(days=7):
     return (datetime.now(UTC) + timedelta(days=days)).date().isoformat()
+
+
+def _home(client):
+    client.post("/api/places", json={"name": "Home", "lat": 51.51945, "lon": -0.12697, "is_home": True})
 
 
 def london(day, hhmm):
@@ -90,7 +97,6 @@ def test_flight_lookup_create_stats(client, mock):
 
 
 def test_flight_budget_guard(client, mock, monkeypatch):
-    from app import config
     monkeypatch.setattr(config, "FLIGHTAWARE_BUDGET_USD", 0.0)
     day = future_day(1)
     r = client.post("/api/trips", json={"kind": "flight", "date": day, "number": "FR8346", "dep": "STN", "arr": "BRI",
@@ -101,7 +107,6 @@ def test_flight_budget_guard(client, mock, monkeypatch):
 
 
 def test_aerodatabox_unit_cap(client, mock, monkeypatch):
-    from app import config
     monkeypatch.setattr(config, "AERODATABOX_MAX_UNITS", 7)
     day = future_day()
     c = client.post("/api/lookup/flight", json={"number": "FR8346", "date": day}).json()["candidates"][0]
@@ -112,9 +117,8 @@ def test_aerodatabox_unit_cap(client, mock, monkeypatch):
 
 
 def test_flight_lookup_advice_fits_the_keys_you_have(client, mock, monkeypatch):
-    from app import config
     body = {"number": "ZZ999", "date": future_day(30)}
-    mock.adb_status = lambda number, date: []
+    mock.adb_status = lambda date: []
     err = client.post("/api/lookup/flight", json=body).json()["error"]
     assert err == "FlightAware only sees ~2 days ahead; enter the route manually."
     monkeypatch.setattr(config, "AERODATABOX_API_KEY", None)
@@ -123,8 +127,6 @@ def test_flight_lookup_advice_fits_the_keys_you_have(client, mock, monkeypatch):
 
 
 def test_nightly_history_refresh_asks_flightaware_only(client, mock):
-    from zoneinfo import ZoneInfo
-    from app import config
     _flight(client, future_day(5), "FR8346", "STN", "BRI", "06:25", "10:05")
     night = datetime.now(ZoneInfo(config.HOME_TZ)).replace(hour=3, minute=10) + timedelta(days=1)
     night += timedelta(days=night.toordinal() % 2)  # the refresh runs every second day
@@ -155,8 +157,7 @@ def test_hourly_job_leaves_no_empty_leave_record(client, mock):
 
 
 def test_cache_tidy_up_keeps_what_is_still_read(client, mock):
-    from zoneinfo import ZoneInfo
-    from app import config, photos
+    from app import photos
     ages = {"airport-access3-STN": 100, f"{photos.CACHE}:IT:Bari": 400, "route-old": 200, "centre-paris": 200, "route-new": 0}
     for key, days in ages.items():
         db.cache_put(key, {"x": 1})
@@ -169,7 +170,6 @@ def test_cache_tidy_up_keeps_what_is_still_read(client, mock):
 
 
 def test_live_flight_alerts(client, mock):
-    mock.flight_day_offset = 0
     soon = datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(hours=2)
     trip_id = db.save_trip({
         "kind": "flight", "code": "FR8346", "airline_icao": "RYR", "dep_code": "STN", "arr_code": "BRI",
@@ -223,7 +223,6 @@ def test_late_flight_is_followed_until_it_lands(client, mock):
 
 
 def test_failed_poll_keeps_the_last_live_status(client, mock, monkeypatch):
-    from app.providers.http import ProviderError
     now = now_utc().replace(microsecond=0)
     tid = _late_flight(now - timedelta(hours=1), now + timedelta(hours=1), now + timedelta(hours=1))
     before = live.get_cached(tid)
@@ -346,7 +345,6 @@ def Mock_ldb_service():
 
 
 def _lon():
-    from zoneinfo import ZoneInfo
     return ZoneInfo("Europe/London")
 
 
@@ -362,8 +360,7 @@ def test_uk_train_arriving_after_midnight(client, mock):
 
 
 def test_failures_are_said_not_swallowed(client, mock, monkeypatch, caplog):
-    from app import config, italy, util
-    from app.providers.http import ProviderError
+    from app import util
 
     async def down(q):
         raise ProviderError("transitous", "HTTP 503: busy", 503)
@@ -408,7 +405,6 @@ def test_request_urls_stay_out_of_the_log(client, mock, caplog):
 
 
 def test_switches_in_the_environment_read_alike(monkeypatch):
-    from app import config
     for value, on in (("1", True), ("true", True), ("0", False), ("off", False), ("False", False)):
         monkeypatch.setenv("ITALIAN_TRAINS_ENABLED", value)
         assert config.env_on("ITALIAN_TRAINS_ENABLED") is on
@@ -442,7 +438,6 @@ def _add_italian_trip(client, day):
 
 
 def test_rfi_station_names_match_timetable_names(client, mock):
-    from app.providers import rfi
     idx = asyncio.run(rfi.stations())
 
     def m(name):
@@ -464,7 +459,6 @@ def test_rfi_station_names_match_timetable_names(client, mock):
 
 
 def test_rfi_board_parsing(mock):
-    from app.providers import rfi
     html = ('<table id="monitor">'
             + mock.rfi_row("2549", "TARANTO", "07:05", delay="12", platform="4", now=True, note="CARROZZA 1 IN CODA")
             + mock.rfi_row("3047", "LECCO", "07:10", delay="Cancellato")
@@ -480,14 +474,12 @@ def test_rfi_board_parsing(mock):
 
 def test_rfi_board_parsing_real_page():
     from pathlib import Path
-    from app.providers import rfi
     rows = rfi.parse_board((Path(__file__).parent / "data" / "rfi_arrivals.html").read_text())
     assert [(r["number"], r["operator"], r["delay"]) for r in rows] == [("9944", "ITALO", 140), ("8830", "FRECCIAROSSA", 45)]
     assert rows[0]["platform"] is None and not rows[0]["now"]
 
 
 def test_italian_train_lookup_and_live(client, mock):
-    from app import italy
     day = future_day(5)
     stations = client.get("/api/search/it-stations", params={"q": "Bari Centrale"}).json()["results"]
     assert [x["name"] for x in stations] == ["Bari Centrale"]  # its bus stop is left out
@@ -537,9 +529,6 @@ def test_italian_train_lookup_and_live(client, mock):
 
 
 def test_italian_train_cancelled_and_rfi_down(client, mock, monkeypatch):
-    from app import italy
-    from app.providers import rfi
-    from app.providers.http import ProviderError
     _c, trip = _add_italian_trip(client, future_day(6))
     dep = parse_dt(trip["sched_dep"])
     mock.rfi_boards[("595", "d")] = [mock.rfi_row("2549", "TARANTO", "07:05", delay="Cancellato", note="SOPPRESSO")]
@@ -555,7 +544,6 @@ def test_italian_train_cancelled_and_rfi_down(client, mock, monkeypatch):
 
 
 def test_italian_train_absent_from_the_boards_is_not_called_left_or_arrived(client, mock):
-    from app import italy
     _c, trip = _add_italian_trip(client, future_day(5))
     dep, arr = parse_dt(trip["sched_dep"]), parse_dt(trip["sched_arr"])
     row, boards = mock.rfi_row, mock.rfi_boards
@@ -587,9 +575,6 @@ def test_italian_train_absent_from_the_boards_is_not_called_left_or_arrived(clie
 
 
 def test_italian_train_state_survives_a_failed_poll(client, mock, monkeypatch):
-    from app import italy
-    from app.providers import rfi
-    from app.providers.http import ProviderError
     _c, trip = _add_italian_trip(client, future_day(5))
     dep, arr = parse_dt(trip["sched_dep"]), parse_dt(trip["sched_arr"])
     row, boards = mock.rfi_row, mock.rfi_boards
@@ -631,8 +616,6 @@ def test_italian_train_state_survives_a_failed_poll(client, mock, monkeypatch):
 
 
 def test_italian_history_from_arrival_board(client, mock):
-    from zoneinfo import ZoneInfo
-    from app import italy
     _c, trip = _add_italian_trip(client, future_day(7))
     today = now_utc().astimezone(ZoneInfo("Europe/Rome")).date()
     sched = datetime.combine(today, datetime.min.time().replace(hour=8, minute=25), tzinfo=ZoneInfo("Europe/Rome"))
@@ -706,7 +689,6 @@ def test_edit_flight_number(client, mock):
 
 
 def test_leave_by_prefers_the_obvious_route(client, mock, monkeypatch):
-    from app import routing
     client.post("/api/places", json={"name": "Home", "lat": 51.508, "lon": -0.128, "is_home": True})
     day = future_day(14)
     trip = db.get_trip(_flight(client, day, "AZ201", "LCY", "LIN", "10:05", "12:55"))
@@ -743,7 +725,6 @@ def test_leave_by_prefers_the_obvious_route(client, mock, monkeypatch):
 
 
 def test_tfl_asks_for_rail_options_too(client, mock):
-    from app.providers import tfl
     opts = asyncio.run(tfl.journeys(51.508, -0.128, 51.5034, 0.0487, datetime(2026, 12, 17, 8, 5, tzinfo=UTC), arrive_by=True))
     modes = [c.url.params.get("mode") for c in mock.calls if c.url.host == "api.tfl.gov.uk"]
     assert modes == [None, tfl.RAIL_MODES] and len(opts) == 1  # same journey twice: kept once
@@ -752,7 +733,7 @@ def test_tfl_asks_for_rail_options_too(client, mock):
 # ------------------------------------------------------------------ routes & leave time
 
 def test_routes_home_and_centre(client, mock):
-    client.post("/api/places", json={"name": "Home", "lat": 51.51945, "lon": -0.12697, "is_home": True})
+    _home(client)
     day = future_day(10)
     r = client.post("/api/trips", json={"kind": "flight", "date": day, "number": "FR8347", "dep": "BRI", "arr": "STN",
                                         "dep_time": "10:35", "arr_time": "12:20"})
@@ -782,7 +763,6 @@ def test_routes_home_and_centre(client, mock):
 
 
 def test_airport_routes_use_the_airport_station(client, mock, monkeypatch):
-    from app.providers import transitous
     asked = []
 
     async def fake_geocode(text, near=None, place_type=None, limit=6):
@@ -792,7 +772,7 @@ def test_airport_routes_use_the_airport_station(client, mock, monkeypatch):
                 {"name": "Stansted Airport", "lat": 51.88883, "lon": 0.26087, "type": "STOP"},
                 {"name": "Bishop's Stortford", "lat": 51.8665, "lon": 0.1648, "type": "STOP"}]
     monkeypatch.setattr(transitous, "geocode", fake_geocode)
-    client.post("/api/places", json={"name": "Home", "lat": 51.51945, "lon": -0.12697, "is_home": True})
+    _home(client)
     r = client.post("/api/trips", json={"kind": "flight", "date": future_day(10), "number": "FR8347", "dep": "BRI",
                                         "arr": "STN", "dep_time": "10:35", "arr_time": "12:20"})
     client.get(f"/api/trips/{r.json()['id']}/routes")
@@ -809,8 +789,6 @@ def test_airport_routes_use_the_airport_station(client, mock, monkeypatch):
 
 
 def _airborne_flight(client):
-    from datetime import UTC, datetime, timedelta
-    from app import live
     r = client.post("/api/trips", json={"kind": "flight", "date": future_day(0), "number": "FR8346", "dep": "STN", "arr": "BRI",
                                         "dep_time": "06:25", "arr_time": "10:05"})
     tid = r.json()["id"]
@@ -838,7 +816,6 @@ def test_flight_map_with_live_position(client, mock):
 
 
 def test_flight_map_estimated_without_flightaware(client, mock, monkeypatch):
-    from app import config
     tid = _airborne_flight(client)
     monkeypatch.setattr(config, "FLIGHTAWARE_API_KEY", "")
     m = client.get(f"/api/trips/{tid}/map").json()
@@ -904,8 +881,6 @@ def test_place_search_postcode(client, mock):
 
 
 def test_place_search_keeps_local_matches_when_the_geocoder_is_down(client, mock, monkeypatch):
-    from app.providers import transitous
-    from app.providers.http import ProviderError
 
     async def down(*a, **k):
         raise ProviderError("transitous", "HTTP 503: busy", 503)
@@ -957,7 +932,6 @@ def test_disabled_reminder_kinds_stay_disabled_after_edit(client, mock):
 
 def test_pushes_are_sent_once_ntfy_is_back(client, mock, monkeypatch):
     from app.providers import ntfy
-    from app.providers.http import ProviderError
     soon = now_utc().replace(microsecond=0) + timedelta(hours=1)
     tid = db.save_trip({"kind": "flight", "code": "FR8346", "dep_code": "STN", "arr_code": "BRI", "dep_tz": "Europe/London",
                         "sched_dep": iso(soon), "sched_arr": iso(soon + timedelta(hours=3)),
@@ -1002,7 +976,6 @@ def test_reminder_switch_works_after_the_trip_was_edited(client, mock):
 
 
 def test_editing_a_trip_updates_what_was_worked_out_from_it(client, mock):
-    from app import italy
     # Another airline's flight number: FlightAware is asked for that airline, and the old airline's name goes.
     tid = _flight(client, future_day(9), "AZ201", "LCY", "LIN", "10:05", "12:55")
     db.save_trip({"airline_icao": "ITY", "operator": "ITA Airways"}, tid)  # as a looked-up flight has them
@@ -1044,7 +1017,7 @@ def test_leave_reminder_needs_a_worked_out_leave_time(client, mock):
         return {r["kind"] for r in client.get(f"/api/trips/{tid}").json()["reminders"]}
     # No saved place to route from: nothing says when to leave, so no reminder pretends to.
     assert kinds(first) == {"night_before", "checkin"} and kinds(second) == {"night_before", "checkin"}
-    client.post("/api/places", json={"name": "Home", "lat": 51.51945, "lon": -0.12697, "is_home": True})
+    _home(client)
     for tid in (first, second):
         client.get(f"/api/trips/{tid}/routes?refresh=1")
     assert "leave" in kinds(first)
@@ -1073,7 +1046,7 @@ def test_bad_input_is_a_400(client, mock):
 
 
 def test_leave_estimate_keeps_route_shape(client, mock):
-    client.post("/api/places", json={"name": "Home", "lat": 51.51945, "lon": -0.12697, "is_home": True})
+    _home(client)
     mock.tfl_offset_days = -5  # planner answers for the wrong day: fall back to an estimate
     day = future_day(12)
     t = client.post("/api/trips", json={"kind": "flight", "date": day, "number": "FR8346", "dep": "STN", "arr": "BRI",
@@ -1084,9 +1057,6 @@ def test_leave_estimate_keeps_route_shape(client, mock):
 
 
 def test_failed_route_search_is_not_kept_for_hours(client, mock, monkeypatch):
-    from app import routing
-    from app.providers import tfl, transitous
-    from app.providers.http import ProviderError
     journeys, plan = tfl.journeys, transitous.plan
 
     async def down(*a, **k):
@@ -1107,7 +1077,7 @@ def test_failed_route_search_is_not_kept_for_hours(client, mock, monkeypatch):
 
 
 def test_no_way_home_on_outbound_trip(client, mock):
-    client.post("/api/places", json={"name": "Home", "lat": 51.51945, "lon": -0.12697, "is_home": True})
+    _home(client)
     t = client.post("/api/trips", json={"kind": "uk_rail", "date": future_day(3), "dep": "LST", "arr": "SSD",
                                         "dep_time": "04:40", "arr_time": "05:27"}).json()
     rt = client.get(f"/api/trips/{t['id']}/routes").json()
@@ -1125,7 +1095,6 @@ def test_no_way_home_on_outbound_trip(client, mock):
 
 
 def test_export_download_and_app_click_links(client, mock, monkeypatch):
-    from app import config
     r = client.get("/api/export?download=1")
     assert r.status_code == 200 and r.headers["content-disposition"].startswith('attachment; filename="puntuale-export-')
     assert "trips" in r.json()
@@ -1152,8 +1121,6 @@ def test_transitous_drops_itineraries_with_flights():
 
 
 def test_flight_stats_without_flight_number_skip_lookups(client, mock):
-    import asyncio
-    from app import stats
     trip = {"kind": "flight", "code": "K7XQ2D", "dep_code": "LCY", "arr_code": "BRI",
             "sched_dep": "2026-12-17T13:50:00+00:00", "sched_arr": "2026-12-17T19:40:00+00:00"}
     out = asyncio.run(stats.trip_stats(trip))
@@ -1228,7 +1195,6 @@ def test_one_run_splits_a_there_and_back_trip():
 
 def test_stale_leave_is_worked_out_again(client, mock, monkeypatch):
     """A leave-by time stored by older code (no version) is replaced the next time the trip is opened."""
-    from app import reminders
     client.post("/api/places", json={"name": "Home", "lat": 51.508, "lon": -0.128, "is_home": True})
     day = future_day(14)
     tid = _flight(client, day, "AZ201", "LCY", "LIN", "10:05", "12:55")
@@ -1249,7 +1215,6 @@ def test_stale_leave_is_worked_out_again(client, mock, monkeypatch):
 
 
 def test_rank_counts_the_wait_at_that_time_of_day():
-    from app import routing
     when = datetime(2026, 12, 17, 23, 30, tzinfo=UTC)
     train = {"start": "2026-12-18T05:30:00Z", "end": "2026-12-18T05:50:00Z", "minutes": 20,
              "legs": [{"mode": "rail", "line": "R2"}]}
@@ -1278,7 +1243,6 @@ def test_tickets_for_known_airport_and_fallbacks():
 
 
 def test_landed_alert_has_ticket_buttons():
-    from app import live
     trip = {"id": 1, "kind": "flight", "code": "VY7821", "arr_code": "BCN", "arr_city": "Barcelona", "dep_tz": "Europe/London"}
     alerts, _ = live.diff_alerts(trip, {"found": True, "dep_act": "x", "arr_act": "x", "arr_delay_now": 2}, {},
                                  {"delay_alert_min": 15})

@@ -35,12 +35,11 @@ class Mock:
         self.calls: list[httpx.Request] = []
         self.rfi_boards: dict = {}
         self.ntfy: list[dict] = []
-        self.flight_day_offset = 0
         self.hsp_fail = False
         self.tfl_offset_days = 0
 
     # --- fixtures -------------------------------------------------------
-    def fa_flights(self, ident):
+    def fa_flights(self):
         now = datetime.now(UTC).replace(hour=6, minute=25, second=0, microsecond=0)
         delays = [5, 0, 20, 45, -3, 12, 0, 70, 8, None]  # None = cancelled
         flights = []
@@ -67,7 +66,7 @@ class Mock:
                 })
             flights.append(f)
         # today's/upcoming instance (for live tests)
-        up = datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(hours=2 + self.flight_day_offset)
+        up = datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(hours=2)
         flights.append({
             "ident": "RYR8346", "ident_iata": "FR8346", "fa_flight_id": "RYR8346-upcoming", "operator_icao": "RYR",
             "origin": {"code_iata": "STN", "timezone": "Europe/London", "name": "London Stansted", "city": "London"},
@@ -81,7 +80,7 @@ class Mock:
         })
         return {"flights": flights, "links": None, "num_pages": 1}
 
-    def adb_status(self, number, date):
+    def adb_status(self, date):
         return [{
             "departure": {"airport": {"icao": "EGSS", "iata": "STN", "name": "London Stansted", "shortName": "Stansted",
                                       "municipalityName": "London", "location": {"lat": 51.885, "lon": 0.235},
@@ -221,10 +220,10 @@ class Mock:
         return (f'<html><body><table class="monitors" id="monitor" aria-label="testo"><tr><th id="HTreno">Treno</th></tr>'
                 f'{"".join(rows)}</table></body></html>')
 
-    def tfl(self, request=None):
+    def tfl(self, request):
         # Imitate the planner: arrive 13 min before an "Arriving" time, or leave 5 min after a "Departing" one.
-        q = request.url.params if request is not None else {}
-        when = datetime.strptime(q.get("date", "20261203") + q.get("time", "0425"), "%Y%m%d%H%M")
+        q = request.url.params
+        when = datetime.strptime(q["date"] + q["time"], "%Y%m%d%H%M")
         when += timedelta(days=self.tfl_offset_days)
         if q.get("timeIs") == "Arriving":
             end = when - timedelta(minutes=13)
@@ -245,9 +244,9 @@ class Mock:
              "fare": {"totalCost": 2140}},
         ]}
 
-    def transitous_plan(self, request=None):
-        # Leaves 5 min after the asked-for time, like a real planner (fixed date when called without a request).
-        t = (request.url.params.get("time") if request is not None else None) or "2026-12-03T09:25:00Z"
+    def transitous_plan(self, request):
+        # Leaves 5 min after the asked-for time, like a real planner.
+        t = request.url.params["time"]
         start = datetime.fromisoformat(t.replace("Z", "+00:00")) + timedelta(minutes=5)
         fmt = lambda d: d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
         return {"requestParameters": {}, "debugOutput": {}, "from": {}, "to": {}, "direct": [], "previousPageCursor": "", "nextPageCursor": "",
@@ -283,7 +282,7 @@ class Mock:
                 ({"pageid": 2, "title": "London Stansted Airport", "dist": 300.0}, "Airport in Essex, England", "Q8977"),
                 ({"pageid": 3, "title": "Takeley", "dist": 2100.0}, "Village in Essex, England", "Q2000")]
 
-    def wikimedia_image(self, url):
+    def wikimedia_image(self):
         return b"\xff\xd8\xff\xe0" + b"\x00" * 64
 
     def wikimedia(self, host, path, q):
@@ -311,7 +310,7 @@ class Mock:
                                 "LicenseShortName": {"value": "CC BY-SA 4.0"},
                                 "LicenseUrl": {"value": "https://creativecommons.org/licenses/by-sa/4.0"}}}]}]}})
         if host == "upload.wikimedia.org":
-            return httpx.Response(200, content=self.wikimedia_image(path), headers={"Content-Type": "image/jpeg"})
+            return httpx.Response(200, content=self.wikimedia_image(), headers={"Content-Type": "image/jpeg"})
         return None
 
     # --- router ---------------------------------------------------------
@@ -324,14 +323,14 @@ class Mock:
                 return httpx.Response(200, json={"fa_flight_id": path.split("/")[-2], "last_position": {
                     "latitude": 46.2, "longitude": 8.9, "altitude": 370, "groundspeed": 452, "heading": 138,
                     "timestamp": "2026-12-03T10:00:00Z", "update_type": "A"}})
-            return httpx.Response(200, json=self.fa_flights(path.rsplit("/", 1)[-1]))
+            return httpx.Response(200, json=self.fa_flights())
         if host == "aerodatabox.p.rapidapi.com":
             assert request.headers.get("X-RapidAPI-Key") == "adb-test"
             if path.endswith("/delays"):
                 return httpx.Response(200, json=self.adb_delays())
             m = re.match(r"^/flights/number/([A-Z0-9]+)/(\d{4}-\d{2}-\d{2})$", path)
             if m:
-                return httpx.Response(200, json=self.adb_status(m.group(1), m.group(2)))
+                return httpx.Response(200, json=self.adb_status(m.group(2)))
         if host == "api1.raildata.org.uk":
             if path.endswith("/serviceMetrics"):
                 assert request.headers.get("x-apikey") == "hsp-test"
