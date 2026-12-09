@@ -1240,7 +1240,7 @@ async function viewSettings() {
       <p class="note">Keys live in the .env file on the Pi, never in the app.</p></div>
 
     <div class="card"><h2>Your data</h2>
-      <p class="muted" style="margin-top:0">Everything is stored in one SQLite file on your server. Nothing is shared; providers only see flight numbers, station codes and rounded coordinates.
+      <p class="muted" style="margin-top:0">Everything is stored in one SQLite file on your server. Providers see flight and train numbers, station names and codes, rounded coordinates, and what you type into place and Italian station search.
       Destination photos are fetched by your Pi from Wikimedia Commons using only the place name, and kept on the Pi.</p>
       <div class="actions"><button class="btn tonal" id="e-export">Export JSON</button><button class="btn danger" id="e-wipe">Delete everything</button></div></div>
 

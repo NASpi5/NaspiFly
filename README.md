@@ -15,8 +15,9 @@ A private trip companion that runs on your own server and installs on your phone
   a connection (no routes into a city you only change planes in), and the app flags a leg saved on the wrong
   day or a booking reference typed as a flight number, with a one-tap fix.
 - **Private by design**: everything (trips, booking refs, places, history) lives in one SQLite file on your
-  server. No accounts, analytics, CDNs or third-party scripts. Providers only ever see flight numbers,
-  station codes and coordinates (your own places are rounded to ~100 m first).
+  server. No accounts, analytics, CDNs or third-party scripts. Providers see flight and train numbers,
+  station names and codes, and coordinates (your own places are rounded to ~100 m first). What you type into
+  place and Italian station search goes to Transitous and postcodes.io, and destination names go to Wikimedia for the photos.
 
 ## Data sources
 
