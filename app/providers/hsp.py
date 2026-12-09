@@ -13,7 +13,7 @@ from datetime import time as dtime
 
 from .. import config, db
 from ..util import hhmm_delay, iso, parse_hhmm, tz
-from .http import NotConfigured, request
+from .http import NotConfigured, json_body, request
 
 PROVIDER = "hsp"
 MIN_INTERVAL_S = 1.15  # the RDM gateway allows ~1 request/second
@@ -41,7 +41,7 @@ async def _post(path: str, body: dict) -> dict:
         finally:
             _last[0] = time.monotonic()
     db.add_usage(PROVIDER, 1, 0)
-    return resp.json()
+    return json_body(PROVIDER, resp)
 
 
 async def service_metrics(from_crs: str, to_crs: str, from_time: str, to_time: str, from_date: str, to_date: str,

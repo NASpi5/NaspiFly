@@ -68,3 +68,11 @@ async def request(provider: str, method: str, url: str, *, retries: int = 0, ret
             raise ProviderError(provider, f"HTTP {resp.status_code}: {text}", resp.status_code)
         return resp
     raise ProviderError(provider, "retries exhausted")
+
+
+def json_body(provider: str, resp: httpx.Response):
+    """The answer's JSON. A body that isn't JSON (an HTML error page sent with 200) is the provider's failure."""
+    try:
+        return resp.json()
+    except ValueError:
+        raise ProviderError(provider, "the answer was not JSON") from None

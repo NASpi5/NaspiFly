@@ -315,6 +315,29 @@ def test_failures_are_said_not_swallowed(client, mock, monkeypatch, caplog):
     assert str(util.tz("Nowhere/Zone")) == "Europe/London" and "unknown time zone 'Nowhere/Zone'" in caplog.text
 
 
+def test_provider_answer_that_is_not_json_is_a_provider_failure(client, mock, monkeypatch):
+    import httpx
+    from app.providers import ldb
+    soon = now_utc() + timedelta(minutes=30)
+    tid = db.save_trip({"kind": "uk_rail", "dep_code": "LST", "arr_code": "SSD", "dep_name": "Ashby", "arr_name": "Brill",
+                        "dep_tz": "Europe/London", "sched_dep": iso(soon), "local_date": soon.date().isoformat(),
+                        "checklist": [], "options": {}})
+
+    async def html_page(*a, **k):
+        return httpx.Response(200, text="<html>Service busy</html>")
+    monkeypatch.setattr(ldb, "request", html_page)
+    r = client.get(f"/api/trips/{tid}/live?refresh=1")
+    assert r.status_code == 200 and r.json()["live"]["error"] == "the answer was not JSON"
+
+
+def test_bad_reminder_time_is_refused_when_it_is_set(client, mock, caplog):
+    r = client.put("/api/settings", json={"values": {"night_before_time": "late"}})
+    assert r.status_code == 400 and "bad time" in r.json()["detail"] and "bad time" in caplog.text
+    assert client.put("/api/settings", json={"values": {"night_before_time": "25:00"}}).status_code == 400
+    assert client.put("/api/settings", json={"values": {"night_before_time": "7:30"}}).json()["settings"]["night_before_time"] == "07:30"
+    _flight(client, future_day(6), "AZ201", "LCY", "LIN", "10:05", "12:55")  # trips can still be saved
+
+
 def test_switches_in_the_environment_read_alike(monkeypatch):
     from app import config
     for value, on in (("1", True), ("true", True), ("0", False), ("off", False), ("False", False)):

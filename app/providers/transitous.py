@@ -9,7 +9,7 @@ from datetime import datetime
 
 from .. import config, db
 from ..util import iso, now_utc, parse_dt
-from .http import BudgetExceeded, NotConfigured, ProviderError, request
+from .http import BudgetExceeded, NotConfigured, ProviderError, json_body, request
 
 PROVIDER = "transitous"
 _plan_version: list[int | None] = [None]
@@ -66,7 +66,7 @@ async def plan(f_lat, f_lon, t_lat, t_lon, when_utc: datetime, arrive_by: bool =
             raise
         _plan_version[0] = v
         db.add_usage(PROVIDER, 1, 0)
-        return summarize(resp.json())
+        return summarize(json_body(PROVIDER, resp))
     raise last_err or ProviderError(PROVIDER, "no compatible /plan endpoint found")
 
 
@@ -93,7 +93,7 @@ async def _get_versioned(endpoint: str, params: dict) -> dict:
             raise
         _versions[endpoint] = v
         db.add_usage(PROVIDER, 1, 0)
-        return resp.json() or {}
+        return json_body(PROVIDER, resp) or {}
     raise last_err or ProviderError(PROVIDER, f"no compatible /{endpoint} endpoint found")
 
 
@@ -123,7 +123,7 @@ async def geocode(text: str, near: tuple[float, float] | None = None, place_type
                          headers=_headers(), retries=1)
     db.add_usage(PROVIDER, 1, 0)
     out = []
-    for m in resp.json() or []:
+    for m in json_body(PROVIDER, resp) or []:
         areas = [a.get("name") for a in (m.get("areas") or []) if a.get("name")]
         out.append({"name": m.get("name"), "lat": m.get("lat"), "lon": m.get("lon"), "type": m.get("type"),
                     "country": m.get("country"), "area": ", ".join(areas[:2]), "id": m.get("id"),

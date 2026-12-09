@@ -5,7 +5,7 @@ from datetime import datetime
 
 from .. import config, db
 from ..util import iso, tz
-from .http import ProviderError, request
+from .http import ProviderError, json_body, request
 
 PROVIDER = "tfl"
 LONDON = "Europe/London"
@@ -45,12 +45,12 @@ async def journeys(f_lat, f_lon, t_lat, t_lon, when_utc: datetime, arrive_by: bo
     db.add_usage(PROVIDER, 1, 0)
     if resp.status_code == 300:
         raise ProviderError(PROVIDER, "TfL could not resolve one of the locations")
-    out = summarize(resp.json())
+    out = summarize(json_body(PROVIDER, resp))
     try:
         rail = await request(PROVIDER, "GET", url, params={**params, "mode": RAIL_MODES}, retries=0)
         db.add_usage(PROVIDER, 1, 0)
         if rail.status_code == 200:
-            out += summarize(rail.json())
+            out += summarize(json_body(PROVIDER, rail))
     except ProviderError:
         pass  # the first answer is enough
     seen, unique = set(), []

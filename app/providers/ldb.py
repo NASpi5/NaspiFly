@@ -8,7 +8,7 @@ import re
 
 from .. import config, db
 from ..util import hhmm_delay
-from .http import NotConfigured, request
+from .http import NotConfigured, json_body, request
 
 PROVIDER = "ldb"
 
@@ -26,7 +26,7 @@ async def board(crs: str, filter_crs: str | None = None, offset: int = 0, window
     resp = await request(PROVIDER, "GET", f"{config.LDB_URL}/GetDepBoardWithDetails/{crs}", params=params,
                          headers={"x-apikey": config.LDB_API_KEY}, retries=1)
     db.add_usage(PROVIDER, 1, 0)
-    return resp.json()
+    return json_body(PROVIDER, resp)
 
 
 _HHMM = re.compile(r"^\d{1,2}:\d{2}$")

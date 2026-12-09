@@ -7,7 +7,7 @@ import math
 import mimetypes
 import re
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
@@ -19,8 +19,8 @@ from pydantic import BaseModel, Field
 
 from . import booking, config, db, italy, itinerary, live, livemap, lookup, photos, refdata, reminders, routing, scheduler, stats, tickets
 from .providers import aerodatabox, flightaware, hsp, ldb, ntfy, rfi, transitous
-from .providers.http import ProviderError, aclose, request
-from .util import haversine_km, iso, local_span, now_utc, parse_dt, tz
+from .providers.http import ProviderError, aclose, json_body, request
+from .util import haversine_km, iso, local_span, now_utc, parse_dt, parse_hhmm, tz
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("puntuale")
@@ -64,7 +64,8 @@ async def provider_error(_: Request, exc: ProviderError):
 
 
 @app.exception_handler(ValueError)
-async def value_error(_: Request, exc: ValueError):
+async def value_error(request: Request, exc: ValueError):
+    log.warning("400 for %s: %s", request.url.path, exc)
     return JSONResponse({"detail": str(exc)}, status_code=400)
 
 
@@ -119,8 +120,8 @@ def put_settings(body: SettingsIn):
             clean[k] = [str(x).strip()[:60] for x in v if str(x).strip()][:20]
         elif isinstance(default, dict):
             clean[k] = {"name": str(v.get("name", ""))[:80], "lat": float(v["lat"]), "lon": float(v["lon"])}
-        else:
-            clean[k] = str(v)[:40]
+        else:  # night_before_time
+            clean[k] = time(*parse_hhmm(str(v))).strftime("%H:%M")
     return {"settings": db.put_settings(clean)}
 
 
@@ -155,7 +156,7 @@ async def search_places(q: str = Query(min_length=2, max_length=120)):
     if POSTCODE.match(q.strip()):
         try:
             resp = await request("postcodes", "GET", f"https://api.postcodes.io/postcodes/{q.strip().replace(' ', '')}")
-            r = resp.json().get("result") or {}
+            r = json_body("postcodes", resp).get("result") or {}
             if r.get("latitude") is not None:
                 out.append({"name": r.get("postcode"), "area": r.get("admin_district"), "lat": r["latitude"], "lon": r["longitude"],
                             "type": "POSTCODE"})

@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 from .. import config, db
 from ..util import iso, minutes_between, now_utc, parse_dt, tz
-from .http import BudgetExceeded, NotConfigured, request
+from .http import BudgetExceeded, NotConfigured, json_body, request
 
 COST_PER_PAGE = 0.005
 PROVIDER = "flightaware"
@@ -36,7 +36,7 @@ async def flights(ident: str, start=None, end=None, max_pages: int = 1) -> list[
         params["end"] = iso(end)
     resp = await request(PROVIDER, "GET", f"{config.FLIGHTAWARE_URL}/flights/{ident}", params=params,
                          headers={"x-apikey": config.FLIGHTAWARE_API_KEY}, retries=1)
-    data = resp.json()
+    data = json_body(PROVIDER, resp)
     pages = max(1, int(data.get("num_pages") or 1))
     db.add_usage(PROVIDER, 1, COST_PER_PAGE * pages)
     return data.get("flights") or []
@@ -54,7 +54,7 @@ async def position(fa_flight_id: str) -> dict | None:
     resp = await request(PROVIDER, "GET", f"{config.FLIGHTAWARE_URL}/flights/{quote(fa_flight_id, safe='')}/position",
                          headers={"x-apikey": config.FLIGHTAWARE_API_KEY}, retries=1)
     db.add_usage(PROVIDER, 1, POSITION_COST)
-    lp = resp.json().get("last_position") or {}
+    lp = json_body(PROVIDER, resp).get("last_position") or {}
     if lp.get("latitude") is None or lp.get("longitude") is None:
         return None
     alt = lp.get("altitude")

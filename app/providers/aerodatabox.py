@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from .. import config, db
 from ..util import iso, parse_dt, parse_timespan
-from .http import BudgetExceeded, NotConfigured, request
+from .http import BudgetExceeded, NotConfigured, json_body, request
 
 PROVIDER = "aerodatabox"
 STATUS_UNITS = 2  # TIER 2
@@ -43,7 +43,7 @@ async def _get(path: str, params: dict | None = None, units: int = STATUS_UNITS)
     db.add_usage(PROVIDER, units, 0)
     if resp.status_code == 204 or not resp.content.strip():
         return None
-    return resp.json()
+    return json_body(PROVIDER, resp)
 
 
 async def flight_status(number: str, date_local: str) -> list[dict]:

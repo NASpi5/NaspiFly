@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
 from . import config, db
-from .providers.http import ProviderError, request
+from .providers.http import ProviderError, json_body, request
 from .util import haversine_km
 
 log = logging.getLogger("puntuale.photos")
@@ -121,7 +121,7 @@ async def for_trip(trip: dict) -> dict | None:
 
 async def _get_json(url: str, params: dict | None = None) -> dict:
     resp = await request(PROVIDER, "GET", url, params=params, retries=1)
-    return resp.json()
+    return json_body(PROVIDER, resp)
 
 
 def _near(dest: dict, coords: dict | None, km: float = 80) -> bool:
