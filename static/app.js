@@ -8,6 +8,8 @@ const state = { config: null, settings: null, places: [], add: { kind: "flight" 
 
 /* ---------------------------------------------------------------- helpers */
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+/* A link target from the server or a provider: only web addresses become links. */
+const href = (u) => (/^https?:\/\//i.test(u || "") ? esc(u) : "#");
 const ic = (name, cls = "") => `<svg class="ic ${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 
 async function api(path, opts = {}) {
@@ -197,7 +199,7 @@ const photoImg = (p) => (p ? `<img class="ph" src="${esc(p.url)}" alt="" decodin
 function creditHtml(p) {
   if (!p) return "";
   const who = [p.credit, p.license].filter(Boolean).join(", ");
-  return `<a class="hero-credit" href="${esc(p.source || "#")}" target="_blank" rel="noopener noreferrer">Photo: ${esc(who)}, Wikimedia Commons</a>`;
+  return `<a class="hero-credit" href="${href(p.source)}" target="_blank" rel="noopener noreferrer">Photo: ${esc(who)}, Wikimedia Commons</a>`;
 }
 function revealPhotos(root = document) {
   $$("img.ph", root).forEach((img) => {
@@ -788,7 +790,7 @@ const LIVE_LEAD = { flight: "4 h", uk_rail: "2 h", it_rail: "90 min" };
 
 function trackLink(t, url) {
   url = url || t.track_url;
-  return url && TRACK_LABEL[t.kind] ? `<a class="btn tonal trackbtn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ic("open", "sm")} ${TRACK_LABEL[t.kind]}</a>` : "";
+  return url && TRACK_LABEL[t.kind] ? `<a class="btn tonal trackbtn" href="${href(url)}" target="_blank" rel="noopener noreferrer">${ic("open", "sm")} ${TRACK_LABEL[t.kind]}</a>` : "";
 }
 
 function renderLive(d, t) {
@@ -796,7 +798,7 @@ function renderLive(d, t) {
   if (!el) return;
   const l = d.live;
   if (!d.in_window && !(l && l.found)) {
-    const u = t.track_url && TRACK_LABEL[t.kind] ? `<a href="${esc(t.track_url)}" target="_blank" rel="noopener noreferrer">${TRACK_LABEL[t.kind]}</a>` : "";
+    const u = t.track_url && TRACK_LABEL[t.kind] ? `<a href="${href(t.track_url)}" target="_blank" rel="noopener noreferrer">${TRACK_LABEL[t.kind]}</a>` : "";
     el.innerHTML = `<p class="live-note">Live updates start ${LIVE_LEAD[t.kind]} before departure.${u ? ` ${u}` : ""}</p>`;
     return;
   }
@@ -843,7 +845,7 @@ async function loadMap(t) {
     return `<circle class="port" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.5"/>
       <text class="port-l" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${dx < 0 ? "end" : "start"}">${esc(code || "")}</text>`;
   };
-  const plane = g.plane && m.position ? `<g class="plane" transform="translate(${g.plane[0].toFixed(1)} ${g.plane[1].toFixed(1)}) rotate(${m.position.heading || 0})">
+  const plane = g.plane && m.position ? `<g class="plane" transform="translate(${g.plane[0].toFixed(1)} ${g.plane[1].toFixed(1)}) rotate(${Number(m.position.heading) || 0})">
       <use href="#i-plane" x="-13" y="-13" width="26" height="26"/></g>` : "";
   const pos = m.position || {};
   const stats = [];
@@ -946,7 +948,7 @@ const LINE = {
 };
 const DARK_TEXT = new Set(["circle", "hammersmith & city", "jubilee", "waterloo & city"]);
 function linePill(mode, line, minutes) {
-  if (mode === "walk") return `<span class="lp walk">${ic("walk")}${minutes ? `${minutes} min` : ""}</span>`;
+  if (mode === "walk") return `<span class="lp walk">${ic("walk")}${minutes ? `${Math.round(minutes)} min` : ""}</span>`;
   const key = String(line || "").toLowerCase().replace(/\s+line$/, "").replace(" and ", " & ").trim();
   const bg = LINE[key];
   const style = bg ? ` style="background:${bg};color:${DARK_TEXT.has(key) ? "#121a33" : "#fff"}"` : "";
@@ -1004,7 +1006,8 @@ function renderRoutes(d, t) {
     let h = `<h3>${esc(r.label)}<span class="km">${esc(r.km)} km</span></h3>`;
     if (r.error && !(r.options || []).length) h += `<p class="note">${esc(r.error)}</p>`;
     for (const o of (r.options || []).slice(0, 3)) {
-      const changes = o.transfers ? `${o.transfers} ${o.transfers === 1 ? "change" : "changes"}` : "Direct";
+      const n = Number(o.transfers) || 0;
+      const changes = n ? `${n} ${n === 1 ? "change" : "changes"}` : "Direct";
       const tz = r.provider === "tfl" ? "Europe/London" : t.arr_tz;
       const wait = o.wait_min >= 45 ? `<span class="wait">${esc(dur(o.wait_min))} wait</span>` : "";
       h += `<div class="opt"><div class="opt-top"><b>${esc(dur(o.minutes))}</b>
@@ -1019,7 +1022,7 @@ function renderRoutes(d, t) {
   const tx = d.tickets;
   if (tx && (tx.links || []).length) {
     body = `<div class="panel tickets"><h3>${ic("ticket", "sm")} ${esc(tx.title)}</h3>
-      ${tx.links.map((l) => `<a class="tix" href="${esc(l.url)}" ${OUT}><b>${esc(l.name)}</b>${l.note ? `<span>${esc(l.note)}</span>` : ""}</a>`).join("")}
+      ${tx.links.map((l) => `<a class="tix" href="${href(l.url)}" ${OUT}><b>${esc(l.name)}</b>${l.note ? `<span>${esc(l.note)}</span>` : ""}</a>`).join("")}
       ${tx.source === "known" ? "" : `<p class="note" style="margin:8px 0 0">Links search the web for the operators on these routes.</p>`}</div>` + body;
   }
   const attr = [];
