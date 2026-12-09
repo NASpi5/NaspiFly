@@ -139,7 +139,8 @@ async def route(src: dict, dst: dict, when_utc: datetime, refresh: bool = False,
             errors.append("Set TRANSITOUS_CONTACT to get live options outside London.")
     if not result["options"]:
         result["error"] = "; ".join(errors) or "No public transport options found."
-    db.cache_put(key, result)
+    if result["options"] or not errors:  # a planner's failure is asked again next time, not kept for six hours
+        db.cache_put(key, result)
     return result
 
 

@@ -1071,6 +1071,29 @@ def test_leave_estimate_keeps_route_shape(client, mock):
     assert leave["at"] == f"{day}T03:33:00Z" and leave["minutes"] == 52
 
 
+def test_failed_route_search_is_not_kept_for_hours(client, mock, monkeypatch):
+    from app import routing
+    from app.providers import tfl, transitous
+    from app.providers.http import ProviderError
+    journeys, plan = tfl.journeys, transitous.plan
+
+    async def down(*a, **k):
+        raise ProviderError("tfl", "HTTP 503: busy", 503)
+    monkeypatch.setattr(tfl, "journeys", down)
+    monkeypatch.setattr(transitous, "plan", down)
+    src = {"name": "A", "lat": 51.51945, "lon": -0.12697}
+    dst = {"name": "B", "lat": 51.5178, "lon": -0.0823}
+    when = now_utc() + timedelta(days=3)
+    first = asyncio.run(routing.route(src, dst, when))
+    assert first["options"] == [] and "TfL: HTTP 503" in first["error"]
+    monkeypatch.setattr(tfl, "journeys", journeys)
+    monkeypatch.setattr(transitous, "plan", plan)
+    again = asyncio.run(routing.route(src, dst, when))
+    assert again["options"] and again["error"] is None
+    n = len(mock.calls)
+    assert asyncio.run(routing.route(src, dst, when)) == again and len(mock.calls) == n  # an answer is kept
+
+
 def test_no_way_home_on_outbound_trip(client, mock):
     client.post("/api/places", json={"name": "Home", "lat": 51.51945, "lon": -0.12697, "is_home": True})
     t = client.post("/api/trips", json={"kind": "uk_rail", "date": future_day(3), "dep": "LST", "arr": "SSD",
