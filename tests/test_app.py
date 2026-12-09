@@ -161,6 +161,39 @@ def test_late_flight_is_followed_until_it_lands(client, mock):
     assert len([c for c in mock.calls if c.url.host == "aeroapi.flightaware.com"]) == 2
 
 
+def test_failed_poll_keeps_the_last_live_status(client, mock, monkeypatch):
+    from app.providers.http import ProviderError
+    now = now_utc().replace(microsecond=0)
+    tid = _late_flight(now - timedelta(hours=1), now + timedelta(hours=1), now + timedelta(hours=1))
+    before = live.get_cached(tid)
+    poll = live.poll
+
+    async def bad_gateway(trip):
+        raise ProviderError("flightaware", "HTTP 502: bad gateway", 502)
+    monkeypatch.setattr(live, "poll", bad_gateway)
+    asyncio.run(scheduler.poll_live(force_trip=tid))
+    after = live.get_cached(tid)
+    assert after.pop("error") == "HTTP 502: bad gateway" and after.pop("fetched_at") and before.pop("fetched_at")
+    assert after == before and after["dep_act"]
+    # Nothing known before the failure: that is what it says.
+    new = _flight(client, now.date().isoformat(), "AZ201", "LCY", "LIN", "10:05", "12:55")
+    asyncio.run(scheduler.poll_live(force_trip=new))
+    assert live.get_cached(new)["status"] == "Live data unavailable" and not live.get_cached(new)["found"]
+    # A train that has left is off the departure board: its last status stays, and "not yet" is not said after its time.
+    monkeypatch.setattr(live, "poll", poll)
+    left = now - timedelta(minutes=4)
+    train = db.save_trip({"kind": "uk_rail", "dep_code": "LST", "arr_code": "SSD", "dep_name": "Ashby", "arr_name": "Brill",
+                          "dep_tz": "Europe/London", "sched_dep": iso(left), "sched_arr": iso(left + timedelta(minutes=47)),
+                          "local_date": left.date().isoformat(), "checklist": [], "options": {}})
+    mock.ldb_board = lambda: {"trainServices": []}
+    asyncio.run(scheduler.poll_live(force_trip=train))
+    assert live.get_cached(train)["status"] == "Not on the departure board"
+    live.store(train, {"source": "ldb", "found": True, "status": "Expected 10:12", "platform": "5", "dep_delay_now": 6})
+    asyncio.run(scheduler.poll_live(force_trip=train))
+    lv = live.get_cached(train)
+    assert (lv["found"], lv["status"], lv["platform"]) == (True, "Expected 10:12", "5")
+
+
 def test_live_window_ends_with_the_trip():
     now = now_utc()
     trip = {"kind": "flight", "sched_dep": iso(now - timedelta(hours=6)), "sched_arr": iso(now - timedelta(hours=3))}

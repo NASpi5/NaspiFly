@@ -81,8 +81,10 @@ async def poll_live(now=None, force_trip: int | None = None) -> None:
         _last_live[trip["id"]] = now.timestamp()
         try:
             status = await live.poll(trip)
-        except ProviderError as exc:
-            live.store(trip["id"], {"found": False, "status": "Live data unavailable", "error": exc.message})
+        except ProviderError as exc:  # keep the gate, delay and times it last had, with the error beside them
+            last = live.get_cached(trip["id"]) or {}
+            live.store(trip["id"], {**last, "error": exc.message} if last.get("found") else
+                       {"found": False, "status": "Live data unavailable", "error": exc.message})
             continue
         state = live.alert_state(trip["id"])
         alerts, new_state = live.diff_alerts(trip, status, state, settings)

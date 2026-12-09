@@ -131,7 +131,11 @@ async def _poll_uk(trip: dict) -> dict:
     data = await ldb.board(trip["dep_code"], trip["arr_code"], offset=offset, window=40)
     svc = ldb.find_service(data, std, trip["arr_code"])
     if not svc:
-        return {"source": "ldb", "found": False, "status": "Not on the departure board yet"}
+        last = get_cached(trip["id"]) or {}
+        if last.get("found"):  # off the board once it has left: what the board last showed stays
+            return {k: v for k, v in last.items() if k != "error"}
+        return {"source": "ldb", "found": False,
+                "status": "Not on the departure board" + (" yet" if now_utc() < dep else "")}
     day = dep.astimezone(tz("Europe/London")).date()
 
     def to_iso(hhmm):
