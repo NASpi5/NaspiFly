@@ -15,6 +15,7 @@ const ic = (name, cls = "") => `<svg class="ic ${cls}" aria-hidden="true"><use h
 async function api(path, opts = {}) {
   const o = { method: opts.method || "GET", headers: {} };
   if (opts.body !== undefined) { o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(opts.body); }
+  if (opts.file) { o.headers["Content-Type"] = opts.file.type || "application/octet-stream"; o.body = opts.file; }
   const r = await fetch("/api" + path, o);
   let data = null;
   try { data = await r.json(); } catch (e) { /* empty body */ }
@@ -152,6 +153,14 @@ function serviceLabel(t) {
    an await and call what it returns afterwards: false means the page now shows something else. */
 let viewNo = 0;
 function stillHere() { const mine = viewNo; return () => mine === viewNo; }
+
+/* A button that waits for its request: disabled and relabelled while work() runs, a failure shown as a toast. */
+async function busy(btn, label, work) {
+  const was = btn.textContent;
+  btn.disabled = true; btn.textContent = label;
+  try { await work(); } catch (e) { toast(e.message); }
+  btn.disabled = false; btn.textContent = was;
+}
 
 /* Deleting takes two taps: the first changes the label for 4 s, a second tap within that time does it. */
 function twoTap(btn, armedHtml, act) {
@@ -474,27 +483,17 @@ function bindImport(onPick) {
     $("#i-pastebox").hidden = !$("#i-pastebox").hidden;
     if (!$("#i-pastebox").hidden) $("#i-text").focus();
   });
-  $("#i-read").addEventListener("click", async (e) => {
-    const text = $("#i-text").value.trim(), btn = e.currentTarget;
+  $("#i-read").addEventListener("click", (e) => {
+    const text = $("#i-text").value.trim();
     if (!text) { toast("Paste the email first."); return; }
-    btn.disabled = true; btn.textContent = "Reading…";
-    try { got(await api("/parse/booking", { method: "POST", body: { text } })); $("#i-pastebox").hidden = true; }
-    catch (err) { toast(err.message); }
-    btn.disabled = false; btn.textContent = "Find my flights";
+    busy(e.currentTarget, "Reading…", async () => { got(await api("/parse/booking", { method: "POST", body: { text } })); $("#i-pastebox").hidden = true; });
   });
   $("#i-scan").addEventListener("click", () => $("#i-file").click());
-  $("#i-file").addEventListener("change", async (e) => {
-    const file = e.target.files && e.target.files[0], btn = $("#i-scan");
+  $("#i-file").addEventListener("change", (e) => {
+    const file = e.target.files[0];
     e.target.value = "";
     if (!file) return;
-    btn.disabled = true; btn.textContent = "Reading…";
-    try {
-      const r = await fetch("/api/parse/boarding-pass", { method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file });
-      const data = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
-      got(data);
-    } catch (err) { toast(err.message); }
-    btn.disabled = false; btn.textContent = "Scan boarding pass";
+    busy($("#i-scan"), "Reading…", async () => got(await api("/parse/boarding-pass", { method: "POST", file })));
   });
   renderImported(onPick);
 }
@@ -533,11 +532,10 @@ function formFlight() {
     for (const id of ["#m-dep", "#m-arr", "#m-dt", "#m-at"]) { $(id).value = ""; $(id).dataset.code = ""; }
     if (leg.date) $("#f-find").click(); else toast("Pick the date, then tap Find flight.");
   });
-  $("#f-find").addEventListener("click", async (e) => {
-    const btn = e.currentTarget, num = $("#f-num").value.trim(), day = $("#f-date").value;
+  $("#f-find").addEventListener("click", (e) => {
+    const num = $("#f-num").value.trim(), day = $("#f-date").value;
     if (!num || !day) { toast("Enter the flight number and date."); return; }
-    btn.disabled = true; btn.textContent = "Looking…";
-    try {
+    busy(e.currentTarget, "Looking…", async () => {
       const res = await api("/lookup/flight", { method: "POST", body: { number: num, date: day } });
       const box = $("#f-results");
       if (!res.candidates.length) {
@@ -554,8 +552,7 @@ function formFlight() {
         }));
         if (res.candidates.length === 1) $(".cand", box).click();
       }
-    } catch (err) { toast(err.message); }
-    btn.disabled = false; btn.textContent = "Find flight";
+    });
   });
   bindExtras(async () => {
     const day = $("#f-date").value, num = $("#f-num").value.trim();
@@ -610,12 +607,11 @@ function formIt() {
     typeahead($("#i-to-t"), itStationFetch, itStationRender, pickInto($("#i-to-t")));
     showExtras();
   };
-  $("#i-find").addEventListener("click", async (e) => {
-    const btn = e.currentTarget, num = $("#i-num").value.trim(), day = $("#i-date").value;
+  $("#i-find").addEventListener("click", (e) => {
+    const num = $("#i-num").value.trim(), day = $("#i-date").value;
     if (!num) { toast("Enter the train number."); return; }
     if (!board.value.trim()) { toast("Enter the station where you get on."); return; }
-    btn.disabled = true; btn.textContent = "Looking…";
-    try {
+    busy(e.currentTarget, "Looking…", async () => {
       const res = await api("/lookup/it-train", { method: "POST", body: { number: num, date: day,
         from_id: board.dataset.code || null, from_name: board.value.trim() } });
       if (!res.candidates.length) manual(res.error || "Not found.");
@@ -637,8 +633,7 @@ function formIt() {
         $("#i-from").addEventListener("change", sync); $("#i-to").addEventListener("change", sync); sync();
         showExtras();
       }
-    } catch (err) { toast(err.message); }
-    btn.disabled = false; btn.textContent = "Find train";
+    });
   });
   bindExtras(async () => {
     if (!pickState) throw new Error("Find the train first.");
