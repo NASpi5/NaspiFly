@@ -62,15 +62,16 @@ async def send_due_reminders(now=None) -> int:
     return sent
 
 
-def upcoming_trips(now, days_back=1, days_ahead=60) -> list[dict]:
-    lo, hi = iso(now - timedelta(days=days_back)), iso(now + timedelta(days=days_ahead))
-    return [db.get_trip(r["id"]) for r in db.rows("SELECT id FROM trips WHERE sched_dep BETWEEN ? AND ?", (lo, hi))]
+def upcoming_trips(now, days_ahead: int) -> list[dict]:
+    """Trips leaving between two days ago and days_ahead from now."""
+    lo, hi = iso(now - timedelta(days=2)), iso(now + timedelta(days=days_ahead))
+    return [t for t in db.list_trips() if lo <= t["sched_dep"] <= hi]
 
 
 async def poll_live(now=None, force_trip: int | None = None) -> None:
     now = now or now_utc()
     settings = db.get_settings()
-    for trip in upcoming_trips(now, days_back=2, days_ahead=1):
+    for trip in upcoming_trips(now, days_ahead=1):
         inside, cadence = live.window(trip, now, live.get_cached(trip["id"]))
         if force_trip is None and not inside:
             continue
@@ -112,7 +113,7 @@ async def maintenance(now=None) -> None:
         return
     db.cache_put(hour_key, True)
     local = now.astimezone(tz(config.HOME_TZ))
-    trips = upcoming_trips(now, days_back=2, days_ahead=45)
+    trips = upcoming_trips(now, days_ahead=45)
     # 1) Leave-by times: worked out once more in the 36 h before departure (a route answer up to 6 h old is
     #    reused); stale ones further out.
     budget = 3
@@ -147,7 +148,7 @@ async def track_italian(now=None) -> int:
     if now.timestamp() - _last_track[0] < 60:
         return 0
     _last_track[0] = now.timestamp()
-    trips = [t for t in upcoming_trips(now, days_back=2, days_ahead=45) if t["kind"] == "it_rail"]
+    trips = [t for t in upcoming_trips(now, days_ahead=45) if t["kind"] == "it_rail"]
     if not trips:
         return 0
     try:
