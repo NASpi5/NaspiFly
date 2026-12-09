@@ -113,19 +113,19 @@ async def maintenance(now=None) -> None:
     db.cache_put(hour_key, True)
     local = now.astimezone(tz(config.HOME_TZ))
     trips = upcoming_trips(now, days_back=2, days_ahead=45)
-    # 1) Leave-by times for trips in the next 36 h, recomputed once with that day's timetable; stale ones further out.
+    # 1) Leave-by times: worked out once more in the 36 h before departure (a route answer up to 6 h old is
+    #    reused); stale ones further out.
     budget = 3
     for trip in trips:
         dep = parse_dt(trip["sched_dep"])
-        leave = (trip.get("options") or {}).get("leave") or {}
-        if now < dep <= now + timedelta(hours=36) and leave.get("recomputed") != trip["local_date"]:
-            got = await reminders.compute_leave(trip)
-            db.merge_options(trip["id"], {"leave": {**(got or leave), "recomputed": trip["local_date"]}})
+        if now < dep <= now + timedelta(hours=36) and (trip.get("options") or {}).get("leave_checked") != trip["local_date"]:
+            await reminders.compute_leave(trip)
+            db.merge_options(trip["id"], {"leave_checked": trip["local_date"]})
             reminders.sync_auto(db.get_trip(trip["id"]))
         elif reminders.leave_stale(trip, now) and budget > 0:  # older code or an old timetable worked it out
             budget -= 1
-            if await reminders.compute_leave(trip):
-                reminders.sync_auto(db.get_trip(trip["id"]))
+            await reminders.compute_leave(trip)
+            reminders.sync_auto(db.get_trip(trip["id"]))
     # 2) FlightAware history for upcoming flights, every 2nd day to stay inside its free budget.
     if local.hour == 3 and flightaware.configured() and local.toordinal() % 2 == 0:
         for trip in trips:

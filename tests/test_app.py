@@ -131,6 +131,25 @@ def test_nightly_history_refresh_asks_flightaware_only(client, mock):
     assert db.observations("flight", "FR8346")
 
 
+def test_hourly_job_leaves_no_empty_leave_record(client, mock):
+    tomorrow = (now_utc() + timedelta(hours=20)).replace(second=0)
+    tid = _flight(client, tomorrow.date().isoformat(), "AZ201", "LCY", "LIN", tomorrow.strftime("%H:%M"), None)
+    asyncio.run(scheduler.maintenance())
+    trip = db.get_trip(tid)
+    assert "leave" not in trip["options"] and not reminders.leave_stale(trip)  # no saved place: no time to leave
+    n = len(mock.calls)
+    db.execute("DELETE FROM cache WHERE key LIKE 'maint-%'")
+    asyncio.run(scheduler.maintenance())  # checked once for that day, not every hour
+    assert len(mock.calls) == n and "leave" not in db.get_trip(tid)["options"]
+    # Records the job left behind before are cleared when the database is opened.
+    other = _flight(client, future_day(9), "FR8346", "STN", "BRI", "06:25", "10:05")
+    db.merge_options(tid, {"leave": {"recomputed": "2026-12-01"}, "verdict": "ok"})
+    db.merge_options(other, {"leave": {"at": "2026-12-01T03:20:00Z", "recomputed": "2026-12-01"}})
+    db.connect().executescript(db.SCHEMA[1])
+    assert db.get_trip(tid)["options"] == {"leave_checked": db.get_trip(tid)["local_date"], "verdict": "ok"}
+    assert db.get_trip(other)["options"]["leave"]["at"] == "2026-12-01T03:20:00Z"
+
+
 def test_live_flight_alerts(client, mock):
     mock.flight_day_offset = 0
     soon = datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(hours=2)
