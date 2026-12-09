@@ -17,15 +17,11 @@ def now_utc() -> datetime:
 
 
 def parse_dt(value) -> datetime | None:
-    """Parse ISO-ish strings ("2026-11-27 06:25Z", "2026-11-27T06:25:00+01:00") or epoch ms into aware UTC."""
-    if value in (None, "", 0):
+    """Parse ISO-ish strings ("2026-11-27 06:25Z", "2026-11-27T06:25:00+01:00") into aware UTC."""
+    if value in (None, ""):
         return None
     if isinstance(value, datetime):
         dt = value
-    elif isinstance(value, (int, float)):
-        # ViaggiaTreno uses epoch milliseconds
-        secs = value / 1000.0 if value > 10_000_000_000 else float(value)
-        return datetime.fromtimestamp(secs, UTC).replace(microsecond=0)
     else:
         s = str(value).strip()
         if s.endswith("Z") or s.endswith("z"):

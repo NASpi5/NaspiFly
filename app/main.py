@@ -34,7 +34,7 @@ mimetypes.add_type("font/woff2", ".woff2")
 async def lifespan(app: FastAPI):
     db.connect()
     task = asyncio.create_task(scheduler.run_forever()) if config.SCHEDULER_ENABLED else None
-    log.info("Puntuale %s listening on %s:%s", config.VERSION, config.HOST, config.PORT)
+    log.info("Puntuale %s started", config.VERSION)
     yield
     if task:
         task.cancel()

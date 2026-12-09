@@ -23,8 +23,6 @@ def env_number(name, default):
 
 DATA_DIR = env("DATA_DIR", "/data")
 DB_PATH = os.path.join(DATA_DIR, "puntuale.db")
-HOST = env("HOST", "127.0.0.1")
-PORT = env_number("PORT", 8330)
 def env_on(name):
     """A switch that is on unless set to 0, false, no or off."""
     return env(name, "1").lower() not in ("0", "false", "no", "off")

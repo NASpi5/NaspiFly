@@ -17,7 +17,6 @@ def future_day(days=7):
 def test_parsing_helpers():
     assert iso(parse_dt("2026-12-03 06:25Z")) == "2026-12-03T06:25:00Z"
     assert iso(parse_dt("2026-12-03 10:05+01:00")) == "2026-12-03T09:05:00Z"
-    assert iso(parse_dt(1764111600000)) == "2025-11-25T23:00:00Z"
     assert parse_timespan("00:12:00") == 12
     assert parse_timespan("-00:05:30") == -5.5
     assert parse_timespan("1.02:00:00") == 1560
