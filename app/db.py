@@ -123,9 +123,8 @@ def get_settings() -> dict:
 
 def put_settings(values: dict) -> dict:
     for k, v in values.items():
-        if k in DEFAULT_SETTINGS:
-            execute("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (k, json.dumps(v)))
+        execute("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (k, json.dumps(v)))
     return get_settings()
 
 

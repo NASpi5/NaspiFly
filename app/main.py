@@ -604,7 +604,7 @@ def add_reminder(tid: int, body: ReminderIn):
         raise ValueError("Give a time or an offset.")
     if due <= now_utc():
         raise ValueError("That time has already passed.")
-    reminders.add_custom(tid, body.text, due.astimezone(parse_dt(trip["sched_dep"]).tzinfo))
+    reminders.add_custom(tid, body.text, due)
     return _trip_out(db.get_trip(tid), full=True)
 
 

@@ -69,14 +69,13 @@ async def lookup_flight(number: str, day: str) -> dict:
 
 
 def manual_flight(number: str, day: str, dep: str, arr: str, dep_time: str, arr_time: str | None) -> dict:
-    key = refdata.flight_key(number) or (number or "").upper().replace(" ", "")
+    key = refdata.flight_key(number)
     da, aa = refdata.airport(dep), refdata.airport(arr)
     if not da or not aa:
         raise ValueError("Unknown airport code: use IATA codes like STN, BRI, LHR.")
     sched_dep, sched_arr = local_span(day, dep_time, arr_time, da["tz"], aa["tz"])
-    parts = refdata.split_flight_number(key)
     return {
-        "kind": "flight", "code": key, "airline_icao": refdata.airlines().get(parts[0]) if parts else None,
+        "kind": "flight", "code": key, "airline_icao": refdata.airlines().get(refdata.split_flight_number(key)[0]),
         **_airport_fields("dep", dep), **_airport_fields("arr", arr),
         "sched_dep": iso(sched_dep), "sched_arr": iso(sched_arr), "local_date": day,
     }

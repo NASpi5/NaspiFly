@@ -30,14 +30,14 @@ def env_on(name):
     return env(name, "1").lower() not in ("0", "false", "no", "off")
 
 
-PUBLIC_URL = (env("PUBLIC_URL", "") or "").rstrip("/")
+PUBLIC_URL = env("PUBLIC_URL", "").rstrip("/")
 # Where tapping a notification goes. Set to puntuale://open to open the Android app instead of the browser.
 CLICK_URL = (env("CLICK_URL", "") or PUBLIC_URL).rstrip("/")
 HOME_TZ = env("HOME_TZ", "Europe/London")
 SCHEDULER_ENABLED = env_on("SCHEDULER_ENABLED")
 
 # ntfy (your self-hosted server)
-NTFY_URL = (env("NTFY_URL", "http://127.0.0.1:8092") or "").rstrip("/")
+NTFY_URL = env("NTFY_URL", "http://127.0.0.1:8092").rstrip("/")
 NTFY_TOPIC = env("NTFY_TOPIC", "travel")
 NTFY_TOKEN = env("NTFY_TOKEN")
 
@@ -49,7 +49,7 @@ FLIGHTAWARE_BUDGET_USD = env_number("FLIGHTAWARE_BUDGET_USD", 4.50)
 # AeroDataBox (via RapidAPI or API.Market). The free Basic plan meters 400 API units a month:
 # a flight lookup costs 2, delay stats 6. The app stops at AERODATABOX_MAX_UNITS_PER_MONTH.
 AERODATABOX_API_KEY = env("AERODATABOX_API_KEY")
-AERODATABOX_VIA = (env("AERODATABOX_VIA", "rapidapi") or "rapidapi").lower()
+AERODATABOX_VIA = env("AERODATABOX_VIA", "rapidapi").lower()
 AERODATABOX_MAX_UNITS = env_number("AERODATABOX_MAX_UNITS_PER_MONTH", 380)
 
 # Rail Data Marketplace (raildata.org.uk): Historic Service Performance + Live Departure Board
