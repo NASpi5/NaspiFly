@@ -830,6 +830,27 @@ def test_reminder_switch_works_after_the_trip_was_edited(client, mock):
     assert client.delete("/api/reminders/99999").status_code == 404
 
 
+def test_editing_a_trip_updates_what_was_worked_out_from_it(client, mock):
+    from app import italy
+    # Another airline's flight number: FlightAware is asked for that airline, and the old airline's name goes.
+    tid = _flight(client, future_day(9), "AZ201", "LCY", "LIN", "10:05", "12:55")
+    db.save_trip({"airline_icao": "ITY", "operator": "ITA Airways"}, tid)  # as a looked-up flight has them
+    t = client.put(f"/api/trips/{tid}", json={"number": "BA2490"}).json()
+    assert refdata.flightaware_ident(t["code"], t["airline_icao"]) == "BAW2490" and t["operator"] is None
+    # Moved to a later day after the night-before reminder went out: it is planned again.
+    nb = next(r for r in t["reminders"] if r["kind"] == "night_before")
+    db.execute("UPDATE reminders SET status='sent', sent=? WHERE id=?", (iso(now_utc()), nb["id"]))
+    t = client.put(f"/api/trips/{tid}", json={"date": future_day(12)}).json()
+    assert [(r["id"], r["status"], r["due"][:10]) for r in t["reminders"] if r["kind"] == "night_before"] == \
+        [(nb["id"], "pending", future_day(11))]
+    # An Italian train moved to another day: the stop times of the old day are not followed.
+    _c, trip = _add_italian_trip(client, future_day(5))
+    assert len(italy.route(trip)) == 3
+    client.put(f"/api/trips/{trip['id']}", json={"date": future_day(6)})
+    moved = db.get_trip(trip["id"])
+    assert [iso(s["dep"] or s["arr"]) for s in italy.route(moved)] == [moved["sched_dep"], moved["sched_arr"]]
+
+
 def test_afternoon_departure_gets_morning_reminder():
     trip = {"kind": "flight", "sched_dep": "2026-12-03T17:30:00Z", "dep_tz": "Europe/London", "options": {}}
     plan = reminders.plan_auto(trip, db.DEFAULT_SETTINGS)

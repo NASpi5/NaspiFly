@@ -72,17 +72,15 @@ def plan_auto(trip: dict, settings: dict) -> list[dict]:
 
 def sync_auto(trip: dict) -> None:
     """Bring the trip's automatic reminders in line with the plan. A reminder that stays keeps its id and its
-    on/off switch; one that was sent is left as it is."""
+    on/off switch; one that was sent is left as it is, unless its time is ahead again (the trip was moved)."""
     existing = {r["kind"]: r for r in db.rows("SELECT * FROM reminders WHERE trip_id=? AND auto=1", (trip["id"],))}
     now = now_utc()
     plan = {r["kind"]: r for r in plan_auto(trip, db.get_settings()) if r["due"] > now}
     for kind, old in existing.items():
-        if old["status"] == "sent":
-            continue
         if kind in plan:
-            db.execute("UPDATE reminders SET due=?, offset_min=?, status='pending' WHERE id=?",
+            db.execute("UPDATE reminders SET due=?, offset_min=?, status='pending', sent=NULL WHERE id=?",
                        (iso(plan[kind]["due"]), plan[kind]["offset_min"], old["id"]))
-        else:
+        elif old["status"] != "sent":
             db.execute("DELETE FROM reminders WHERE id=?", (old["id"],))
     for kind, r in plan.items():
         if kind not in existing:

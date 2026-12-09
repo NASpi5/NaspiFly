@@ -513,7 +513,10 @@ async def update_trip(tid: int, body: TripPatch):
                 raise ValueError("Enter the train number (e.g. 9580).")
         if key != trip.get("code"):
             patch["code"] = key
-            db.merge_options(tid, {"verdict": None})
+            db.merge_options(tid, {"verdict": None, "it": None})  # the stops were the other train's
+            airline = refdata.split_flight_number(key)[0] if trip["kind"] == "flight" else None
+            if airline and not (trip.get("code") or "").startswith(airline):
+                patch.update({"airline_icao": refdata.airlines().get(airline), "operator": None})
     if body.checklist is not None:
         patch["checklist"] = _clean_checklist(body.checklist)
     if body.stay:
@@ -536,7 +539,7 @@ async def update_trip(tid: int, body: TripPatch):
             if sched_arr < sched_dep:
                 sched_arr += timedelta(days=1)
             patch["sched_arr"] = iso(sched_arr)
-        db.merge_options(tid, {"leave": None})
+        db.merge_options(tid, {"leave": None, "it": None})  # stop times and the run's id were that day's
     if patch:
         db.save_trip(patch, tid)
     if retime:
