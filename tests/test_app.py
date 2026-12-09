@@ -300,6 +300,21 @@ def test_uk_train_arriving_after_midnight(client, mock):
     assert (lv["arr_sched"], lv["arr_est"]) == (f"{future_day(2)}T00:37:00Z", f"{future_day(2)}T00:41:00Z")
 
 
+def test_failures_are_said_not_swallowed(client, mock, monkeypatch, caplog):
+    from app import config, italy, util
+    from app.providers.http import ProviderError
+
+    async def down(q):
+        raise ProviderError("transitous", "HTTP 503: busy", 503)
+    monkeypatch.setattr(italy, "search_stations", down)
+    r = client.get("/api/search/it-stations?q=bari")
+    assert r.status_code == 502 and r.json()["detail"] == "transitous: HTTP 503: busy"
+    monkeypatch.setenv("FLIGHTAWARE_BUDGET_USD", "5,00")
+    assert config.env_number("FLIGHTAWARE_BUDGET_USD", 4.50) == 4.50
+    assert "FLIGHTAWARE_BUDGET_USD='5,00' is not a number" in caplog.text
+    assert str(util.tz("Nowhere/Zone")) == "Europe/London" and "unknown time zone 'Nowhere/Zone'" in caplog.text
+
+
 def test_switches_in_the_environment_read_alike(monkeypatch):
     from app import config
     for value, on in (("1", True), ("true", True), ("0", False), ("off", False), ("False", False)):

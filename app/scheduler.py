@@ -48,7 +48,8 @@ async def send_due_reminders(now=None) -> int:
             continue
         try:
             st = await stats.trip_stats(trip) if rem["kind"] == "night_before" else {}
-        except Exception:  # noqa: BLE001 - stats are a nice-to-have in the message
+        except Exception:  # noqa: BLE001 - the reminder goes out without the history line
+            log.exception("history for the night-before reminder of trip %s failed", trip["id"])
             st = {}
         msg = reminders.render(rem, trip, stats.one_liner(st) if st else "", live.get_cached(trip["id"]))
         try:

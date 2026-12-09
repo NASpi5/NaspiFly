@@ -159,8 +159,8 @@ async def search_places(q: str = Query(min_length=2, max_length=120)):
             if r.get("latitude") is not None:
                 out.append({"name": r.get("postcode"), "area": r.get("admin_district"), "lat": r["latitude"], "lon": r["longitude"],
                             "type": "POSTCODE"})
-        except ProviderError:
-            pass
+        except ProviderError as exc:
+            log.warning("postcode lookup failed: %s", exc.message)
     if transitous.configured():
         try:
             out += await transitous.geocode(q, limit=6)
@@ -181,10 +181,7 @@ def search_stations(q: str = Query(min_length=1, max_length=60)):
 async def search_it_stations(q: str = Query(min_length=2, max_length=60)):
     if not transitous.configured():
         return {"results": []}
-    try:
-        return {"results": await italy.search_stations(q)}
-    except ProviderError:
-        return {"results": []}
+    return {"results": await italy.search_stations(q)}
 
 
 @app.get("/api/search/airports")
@@ -336,8 +333,8 @@ async def _after_save(trip_id: int) -> dict:
     trip = db.get_trip(trip_id)
     try:
         await asyncio.wait_for(reminders.compute_leave(trip), timeout=20)
-    except (asyncio.TimeoutError, ProviderError):
-        pass
+    except asyncio.TimeoutError:
+        log.warning("no time to leave for trip %s: routing took over 20 s", trip_id)
     trip = db.get_trip(trip_id)
     reminders.sync_auto(trip)
     return trip
@@ -435,6 +432,7 @@ async def trip_photo(tid: int):
     try:
         return {"photo": await asyncio.wait_for(photos.for_trip(trip), timeout=30)}
     except asyncio.TimeoutError:
+        log.warning("destination photo for trip %s took over 30 s", tid)
         return {"photo": None}
 
 
@@ -567,8 +565,8 @@ async def trip_routes(tid: int, refresh: bool = False):
             db.cache_put(f"leave-retry-{tid}", True)
         try:
             await asyncio.wait_for(reminders.compute_leave(trip, refresh=True), timeout=20)
-        except (asyncio.TimeoutError, ProviderError):
-            pass
+        except asyncio.TimeoutError:
+            log.warning("no time to leave for trip %s: routing took over 20 s", tid)
         trip = db.get_trip(tid)
         reminders.sync_auto(trip)
     conn = itinerary.connections(trip, itinerary.legs_of(trip, db.list_trips()))

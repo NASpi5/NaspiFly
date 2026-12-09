@@ -1,4 +1,5 @@
 """Runtime configuration, read once from environment variables (see .env.example)."""
+import logging
 import os
 import re
 
@@ -11,24 +12,19 @@ def env(name, default=None):
     return value if value not in (None, "") else default
 
 
-def env_float(name, default):
+def env_number(name, default):
+    """A number from the environment, of the default's type; one that can't be read is said so in the log."""
     try:
-        return float(env(name, default))
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def env_int(name, default):
-    try:
-        return int(env(name, default))
-    except (TypeError, ValueError):
-        return int(default)
+        return type(default)(env(name, default))
+    except ValueError:
+        logging.getLogger("puntuale.config").warning("%s=%r is not a number: using %s", name, env(name), default)
+        return default
 
 
 DATA_DIR = env("DATA_DIR", "/data")
 DB_PATH = os.path.join(DATA_DIR, "puntuale.db")
 HOST = env("HOST", "127.0.0.1")
-PORT = env_int("PORT", 8330)
+PORT = env_number("PORT", 8330)
 def env_on(name):
     """A switch that is on unless set to 0, false, no or off."""
     return env(name, "1").lower() not in ("0", "false", "no", "off")
@@ -48,13 +44,13 @@ NTFY_TOKEN = env("NTFY_TOKEN")
 # FlightAware AeroAPI (Personal tier: first $5 of queries each month are free)
 FLIGHTAWARE_API_KEY = env("FLIGHTAWARE_API_KEY")
 FLIGHTAWARE_URL = env("FLIGHTAWARE_URL", "https://aeroapi.flightaware.com/aeroapi").rstrip("/")
-FLIGHTAWARE_BUDGET_USD = env_float("FLIGHTAWARE_BUDGET_USD", 4.50)
+FLIGHTAWARE_BUDGET_USD = env_number("FLIGHTAWARE_BUDGET_USD", 4.50)
 
 # AeroDataBox (via RapidAPI or API.Market). The free Basic plan meters 400 API units a month:
 # a flight lookup costs 2, delay stats 6. The app stops at AERODATABOX_MAX_UNITS_PER_MONTH.
 AERODATABOX_API_KEY = env("AERODATABOX_API_KEY")
 AERODATABOX_VIA = (env("AERODATABOX_VIA", "rapidapi") or "rapidapi").lower()
-AERODATABOX_MAX_UNITS = env_int("AERODATABOX_MAX_UNITS_PER_MONTH", 380)
+AERODATABOX_MAX_UNITS = env_number("AERODATABOX_MAX_UNITS_PER_MONTH", 380)
 
 # Rail Data Marketplace (raildata.org.uk): Historic Service Performance + Live Departure Board
 
@@ -85,7 +81,7 @@ TFL_APP_KEY = env("TFL_APP_KEY")
 # Transitous (MOTIS 2). Its usage policy requires an open-source app and a contact in the User-Agent.
 TRANSITOUS_URL = env("TRANSITOUS_URL", "https://api.transitous.org").rstrip("/")
 TRANSITOUS_CONTACT = env("TRANSITOUS_CONTACT")  # e.g. https://github.com/<you>/puntuale or an email
-TRANSITOUS_MAX_PLANS_PER_DAY = env_int("TRANSITOUS_MAX_PLANS_PER_DAY", 150)
+TRANSITOUS_MAX_PLANS_PER_DAY = env_number("TRANSITOUS_MAX_PLANS_PER_DAY", 150)
 
 
 def user_agent():

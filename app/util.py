@@ -1,11 +1,14 @@
 """Small helpers: time parsing, time zones, geo maths."""
 from __future__ import annotations
 
+import logging
 import math
 import re
 from datetime import date, datetime, time, timedelta, timezone
-from zoneinfo import ZoneInfo
+from functools import lru_cache
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+log = logging.getLogger("puntuale.util")
 UTC = timezone.utc
 
 
@@ -42,10 +45,12 @@ def iso(dt: datetime | None) -> str | None:
     return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+@lru_cache
 def tz(name: str | None) -> ZoneInfo:
     try:
         return ZoneInfo(name or "Europe/London")
-    except Exception:  # noqa: BLE001 - unknown zone names fall back to London
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        log.warning("unknown time zone %r: using Europe/London", name)
         return ZoneInfo("Europe/London")
 
 

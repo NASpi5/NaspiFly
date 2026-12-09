@@ -5,7 +5,6 @@ import logging
 from datetime import datetime, time, timedelta
 
 from . import config, db, itinerary, routing
-from .providers.http import ProviderError
 from .util import iso, now_utc, parse_dt, parse_hhmm, tz
 
 log = logging.getLogger("puntuale.reminders")
@@ -177,12 +176,10 @@ async def compute_leave(trip: dict, refresh: bool = False) -> dict | None:
     if itinerary.connections(trip, itinerary.legs_of(trip, db.list_trips()))["before"]:
         trip["options"] = db.merge_options(trip["id"], {"leave": None})  # you're already there: it's a connection
         return None
-    try:
-        g = await routing.getting_there(trip, buffer, refresh=refresh)
-    except ProviderError as exc:
-        log.info("leave-time routing failed: %s", exc.message)
-        return None
+    g = await routing.getting_there(trip, buffer, refresh=refresh)
     if not g or not g.get("best"):
+        if g and g.get("error"):
+            log.warning("no time to leave for trip %s: %s", trip["id"], g["error"])
         return None
     best = g["best"]
     legs = [l for l in best.get("legs") or [] if l.get("mode") != "walk"]
