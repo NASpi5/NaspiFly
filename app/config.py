@@ -29,11 +29,16 @@ DATA_DIR = env("DATA_DIR", "/data")
 DB_PATH = os.path.join(DATA_DIR, "puntuale.db")
 HOST = env("HOST", "127.0.0.1")
 PORT = env_int("PORT", 8330)
+def env_on(name):
+    """A switch that is on unless set to 0, false, no or off."""
+    return env(name, "1").lower() not in ("0", "false", "no", "off")
+
+
 PUBLIC_URL = (env("PUBLIC_URL", "") or "").rstrip("/")
 # Where tapping a notification goes. Set to puntuale://open to open the Android app instead of the browser.
 CLICK_URL = (env("CLICK_URL", "") or PUBLIC_URL).rstrip("/")
 HOME_TZ = env("HOME_TZ", "Europe/London")
-SCHEDULER_ENABLED = env("SCHEDULER_ENABLED", "1") == "1"
+SCHEDULER_ENABLED = env_on("SCHEDULER_ENABLED")
 
 # ntfy (your self-hosted server)
 NTFY_URL = (env("NTFY_URL", "http://127.0.0.1:8092") or "").rstrip("/")
@@ -67,12 +72,12 @@ LDB_API_KEY = env("LDB_API_KEY")
 LDB_URL = rdm_base(env("LDB_URL", "https://api1.raildata.org.uk/1010-live-departure-board-dep1_2/LDBWS/api/20220120"))
 
 # Destination photos on the trip cards, fetched by the Pi from Wikimedia Commons (place names only).
-DESTINATION_PHOTOS = env("DESTINATION_PHOTOS", "1") not in ("0", "false", "no", "off")
+DESTINATION_PHOTOS = env_on("DESTINATION_PHOTOS")
 
 # Italian trains: timetables from Transitous (needs TRANSITOUS_CONTACT), live running from RFI's station
 # boards, the same feed as the screens in every Italian station, for every operator. No key.
 RFI_URL = env("RFI_URL", "https://iechub.rfi.it/ArriviPartenze/ArrivalsDepartures").rstrip("/")
-ITALIAN_TRAINS_ENABLED = env("ITALIAN_TRAINS_ENABLED", "1") == "1"
+ITALIAN_TRAINS_ENABLED = env_on("ITALIAN_TRAINS_ENABLED")
 
 # TfL Unified API (app key optional, raises rate limits)
 TFL_APP_KEY = env("TFL_APP_KEY")

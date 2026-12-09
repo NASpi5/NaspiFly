@@ -289,6 +289,26 @@ def _lon():
     return ZoneInfo("Europe/London")
 
 
+def test_uk_train_arriving_after_midnight(client, mock):
+    day = future_day(1)
+    r = client.post("/api/trips", json={"kind": "uk_rail", "date": day, "dep": "LST", "arr": "SSD", "dep_time": "23:50"})
+    mock.ldb_board = lambda: {"trainServices": [{**Mock_ldb_service(), "std": "23:50", "etd": "On time",
+                                                 "subsequentCallingPoints": [{"callingPoint": [
+                                                     {"crs": "SSD", "st": "00:37", "et": "00:41"}]}]}]}
+    lv = asyncio.run(live.poll(db.get_trip(r.json()["id"])))
+    assert lv["dep_est"] == f"{day}T23:50:00Z"
+    assert (lv["arr_sched"], lv["arr_est"]) == (f"{future_day(2)}T00:37:00Z", f"{future_day(2)}T00:41:00Z")
+
+
+def test_switches_in_the_environment_read_alike(monkeypatch):
+    from app import config
+    for value, on in (("1", True), ("true", True), ("0", False), ("off", False), ("False", False)):
+        monkeypatch.setenv("ITALIAN_TRAINS_ENABLED", value)
+        assert config.env_on("ITALIAN_TRAINS_ENABLED") is on
+    monkeypatch.delenv("ITALIAN_TRAINS_ENABLED")
+    assert config.env_on("ITALIAN_TRAINS_ENABLED") is True
+
+
 def test_hsp_gateway_errors_are_reported(client, mock):
     mock.hsp_fail = True
     r = client.post("/api/trips", json={"kind": "uk_rail", "date": future_day(2), "dep": "LST", "arr": "SSD", "dep_time": "04:40"})

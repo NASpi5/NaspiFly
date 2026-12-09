@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 from . import booking, config, db, italy, itinerary, live, livemap, lookup, photos, refdata, reminders, routing, scheduler, stats, tickets
 from .providers import aerodatabox, flightaware, hsp, ldb, ntfy, rfi, transitous
 from .providers.http import ProviderError, aclose, request
-from .util import haversine_km, iso, local_to_utc, now_utc, parse_dt, tz
+from .util import haversine_km, iso, local_span, now_utc, parse_dt, tz
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("puntuale")
@@ -343,6 +343,13 @@ async def _after_save(trip_id: int) -> dict:
     return trip
 
 
+def _trip(tid: int) -> dict:
+    trip = db.get_trip(tid)
+    if not trip:
+        raise HTTPException(404, "Trip not found")
+    return trip
+
+
 def _trip_out(trip: dict, full: bool = False) -> dict:
     out = dict(trip)
     now = now_utc()
@@ -387,9 +394,7 @@ def track_url(trip: dict, lv: dict | None) -> str | None:
 @app.get("/api/trips/{tid}/map")
 async def trip_map(tid: int):
     """The flight on a map: route, and the plane where FlightAware last saw it (or where the timetable puts it)."""
-    trip = db.get_trip(tid)
-    if not trip:
-        raise HTTPException(404, "Trip not found")
+    trip = _trip(tid)
     if trip["kind"] != "flight" or None in (trip.get("dep_lat"), trip.get("arr_lat")):
         return {"map": None}
     lv = live.get_cached(tid) or {}
@@ -426,9 +431,7 @@ async def trip_map(tid: int):
 
 @app.get("/api/trips/{tid}/photo")
 async def trip_photo(tid: int):
-    trip = db.get_trip(tid)
-    if not trip:
-        raise HTTPException(404, "Trip not found")
+    trip = _trip(tid)
     try:
         return {"photo": await asyncio.wait_for(photos.for_trip(trip), timeout=30)}
     except asyncio.TimeoutError:
@@ -458,9 +461,7 @@ async def create_trip(body: TripIn):
 
 @app.get("/api/trips/{tid}")
 def get_trip(tid: int):
-    trip = db.get_trip(tid)
-    if not trip:
-        raise HTTPException(404, "Trip not found")
+    trip = _trip(tid)
     return _trip_out(trip, full=True)
 
 
@@ -480,9 +481,7 @@ class TripPatch(BaseModel):
 
 @app.put("/api/trips/{tid}")
 async def update_trip(tid: int, body: TripPatch):
-    trip = db.get_trip(tid)
-    if not trip:
-        raise HTTPException(404, "Trip not found")
+    trip = _trip(tid)
     patch: dict = {}
     for f in ("booking_ref", "seat", "notes"):
         if getattr(body, f) is not None:
@@ -516,14 +515,11 @@ async def update_trip(tid: int, body: TripPatch):
         day = body.date or trip["local_date"]
         zone_d, zone_a = trip.get("dep_tz") or config.HOME_TZ, trip.get("arr_tz") or config.HOME_TZ
         dep_time = body.dep_time or parse_dt(trip["sched_dep"]).astimezone(tz(zone_d)).strftime("%H:%M")
-        sched_dep = local_to_utc(day, dep_time, zone_d)
-        patch.update({"local_date": day, "sched_dep": iso(sched_dep)})
         arr_time = body.arr_time or (parse_dt(trip["sched_arr"]).astimezone(tz(zone_a)).strftime("%H:%M")
                                      if trip.get("sched_arr") else None)
-        if arr_time:
-            sched_arr = local_to_utc(day, arr_time, zone_a)
-            if sched_arr < sched_dep:
-                sched_arr += timedelta(days=1)
+        sched_dep, sched_arr = local_span(day, dep_time, arr_time, zone_d, zone_a)
+        patch.update({"local_date": day, "sched_dep": iso(sched_dep)})
+        if sched_arr:
             patch["sched_arr"] = iso(sched_arr)
         db.merge_options(tid, {"leave": None, "it": None})  # stop times and the run's id were that day's
     if patch:
@@ -544,9 +540,7 @@ def delete_trip(tid: int):
 
 @app.get("/api/trips/{tid}/stats")
 async def trip_stats(tid: int, refresh: bool = False):
-    trip = db.get_trip(tid)
-    if not trip:
-        raise HTTPException(404, "Trip not found")
+    trip = _trip(tid)
     st = await stats.trip_stats(trip, refresh=refresh)
     p = st.get("primary") or {}
     db.merge_options(tid, {"verdict": {**st["verdict"], "on_time_pct": p.get("on_time_pct"), "median": p.get("median"),
@@ -556,9 +550,7 @@ async def trip_stats(tid: int, refresh: bool = False):
 
 @app.get("/api/trips/{tid}/live")
 async def trip_live(tid: int, refresh: bool = False):
-    trip = db.get_trip(tid)
-    if not trip:
-        raise HTTPException(404, "Trip not found")
+    trip = _trip(tid)
     if refresh:
         await scheduler.poll_live(force_trip=tid)
     lv = live.get_cached(tid)
@@ -567,9 +559,7 @@ async def trip_live(tid: int, refresh: bool = False):
 
 @app.get("/api/trips/{tid}/routes")
 async def trip_routes(tid: int, refresh: bool = False):
-    trip = db.get_trip(tid)
-    if not trip:
-        raise HTTPException(404, "Trip not found")
+    trip = _trip(tid)
     stale = reminders.leave_stale(trip) and db.cache_get(f"leave-retry-{tid}", max_age_s=3600) is None
     if (refresh or stale) and parse_dt(trip["sched_dep"]) > now_utc():
         # The refresh button, or a time to leave from older code or an old timetable: work it out again.
@@ -607,9 +597,7 @@ class ReminderIn(BaseModel):
 
 @app.post("/api/trips/{tid}/reminders")
 def add_reminder(tid: int, body: ReminderIn):
-    trip = db.get_trip(tid)
-    if not trip:
-        raise HTTPException(404, "Trip not found")
+    trip = _trip(tid)
     if body.due_local:
         due = datetime.fromisoformat(body.due_local).replace(tzinfo=tz(trip.get("dep_tz") or config.HOME_TZ))
     elif body.offset_min is not None:

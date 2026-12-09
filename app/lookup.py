@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from . import italy, refdata
 from .providers import aerodatabox, flightaware, rfi, transitous
 from .providers.http import ProviderError
-from .util import iso, local_to_utc, now_utc
+from .util import iso, local_span, local_to_utc, now_utc
 
 
 def _airport_fields(prefix: str, code: str | None, override: dict | None = None) -> dict:
@@ -73,12 +73,7 @@ def manual_flight(number: str, day: str, dep: str, arr: str, dep_time: str, arr_
     da, aa = refdata.airport(dep), refdata.airport(arr)
     if not da or not aa:
         raise ValueError("Unknown airport code: use IATA codes like STN, BRI, LHR.")
-    sched_dep = local_to_utc(day, dep_time, da["tz"])
-    sched_arr = None
-    if arr_time:
-        sched_arr = local_to_utc(day, arr_time, aa["tz"])
-        if sched_arr < sched_dep:
-            sched_arr += timedelta(days=1)
+    sched_dep, sched_arr = local_span(day, dep_time, arr_time, da["tz"], aa["tz"])
     parts = refdata.split_flight_number(key)
     return {
         "kind": "flight", "code": key, "airline_icao": refdata.airlines().get(parts[0]) if parts else None,
@@ -91,12 +86,7 @@ def uk_train(dep_crs: str, arr_crs: str, day: str, dep_time: str, arr_time: str 
     a, b = refdata.station(dep_crs), refdata.station(arr_crs)
     if not a or not b:
         raise ValueError("Unknown station: pick it from the list (3-letter CRS codes like LST, SSD).")
-    sched_dep = local_to_utc(day, dep_time, "Europe/London")
-    sched_arr = None
-    if arr_time:
-        sched_arr = local_to_utc(day, arr_time, "Europe/London")
-        if sched_arr < sched_dep:
-            sched_arr += timedelta(days=1)
+    sched_dep, sched_arr = local_span(day, dep_time, arr_time, "Europe/London", "Europe/London")
     return {
         "kind": "uk_rail", "code": None,
         "dep_code": a["crs"], "dep_name": a["name"], "dep_city": None, "dep_country": "GB",
@@ -134,12 +124,7 @@ async def lookup_it_train(number: str, day: str, from_id: str | None = None, fro
 async def it_train(number: str, day: str, dep_name: str, arr_name: str, dep_time: str, arr_time: str | None,
                    dep_code: str | None = None, arr_code: str | None = None, trip_id: str | None = None,
                    stops: list[dict] | None = None, operator: str | None = None) -> dict:
-    sched_dep = local_to_utc(day, dep_time, "Europe/Rome")
-    sched_arr = None
-    if arr_time:
-        sched_arr = local_to_utc(day, arr_time, "Europe/Rome")
-        if sched_arr < sched_dep:
-            sched_arr += timedelta(days=1)
+    sched_dep, sched_arr = local_span(day, dep_time, arr_time, "Europe/Rome", "Europe/Rome")
     trip = {
         "kind": "it_rail", "code": italy.digits(number), "operator": (operator or "").strip()[:40] or None,
         "dep_code": dep_code, "dep_name": italy.pretty(dep_name), "dep_city": None, "dep_country": "IT", "dep_tz": "Europe/Rome",

@@ -8,7 +8,7 @@ from datetime import timedelta
 from . import db, italy, refdata, tickets
 from .providers import aerodatabox, flightaware, ldb
 from .providers.http import NotConfigured
-from .util import iso, minutes_between, now_utc, parse_dt, tz
+from .util import iso, local_span, minutes_between, now_utc, parse_dt, tz
 
 log = logging.getLogger("puntuale.live")
 
@@ -134,17 +134,13 @@ async def _poll_uk(trip: dict) -> dict:
             return {k: v for k, v in last.items() if k != "error"}
         return {"source": "ldb", "found": False,
                 "status": "Not on the departure board" + (" yet" if now_utc() < dep else "")}
-    day = dep.astimezone(tz("Europe/London")).date()
+    day = dep.astimezone(tz("Europe/London")).date().isoformat()
 
-    def to_iso(hhmm):
-        if not hhmm or ":" not in hhmm:
-            return None
+    def to_iso(hhmm):  # a board time; "On time", "Delayed" and nothing at all are not times
         try:
-            h, m = (int(x) for x in hhmm.split(":"))
+            return iso(local_span(day, std, hhmm, "Europe/London", "Europe/London")[1])
         except ValueError:
             return None
-        from datetime import datetime, time as dtime
-        return iso(datetime.combine(day, dtime(h, m), tzinfo=tz("Europe/London")))
 
     return {
         "source": "ldb", "found": True, "status": svc["status"], "cancelled": svc["cancelled"],

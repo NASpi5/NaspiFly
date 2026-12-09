@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 UTC = timezone.utc
@@ -54,6 +54,15 @@ def local_to_utc(day: str, hhmm: str, zone: str) -> datetime:
     d = date.fromisoformat(day)
     h, m = parse_hhmm(hhmm)
     return datetime.combine(d, time(h, m), tzinfo=tz(zone)).astimezone(UTC)
+
+
+def local_span(day: str, dep_hhmm: str, arr_hhmm: str | None, zone_dep: str, zone_arr: str):
+    """Departure and arrival (or None) in UTC from clock times on `day`; an arrival before the departure is the next day."""
+    dep = local_to_utc(day, dep_hhmm, zone_dep)
+    arr = local_to_utc(day, arr_hhmm, zone_arr) if arr_hhmm else None
+    if arr and arr < dep:
+        arr += timedelta(days=1)
+    return dep, arr
 
 
 def parse_hhmm(s: str) -> tuple[int, int]:
