@@ -57,7 +57,7 @@ def test_flight_lookup_create_stats(client, mock):
     assert r.status_code == 200, r.text
     trip = r.json()
     kinds = {x["kind"] for x in trip["reminders"]}
-    assert {"night_before", "checkin", "leave"} <= kinds
+    assert kinds == {"night_before", "checkin"}
 
     st = client.get(f"/api/trips/{trip['id']}/stats").json()
     labels = [p["label"] for p in st["panels"]]
@@ -768,8 +768,7 @@ def test_scheduler_sends_due_reminders(client, mock):
     cl = trip["checklist"]
     cl[0]["done"] = True
     client.put(f"/api/trips/{tid}", json={"checklist": cl})
-    rem = db.row("SELECT * FROM reminders WHERE trip_id=? AND kind='leave'", (tid,))
-    out = reminders.render(rem, db.get_trip(tid))
+    out = reminders.render({"kind": "leave"}, db.get_trip(tid))
     assert "Passport" not in out["message"] and "Boarding pass" in out["message"]
 
 
@@ -790,6 +789,22 @@ def test_afternoon_departure_gets_morning_reminder():
     plan = reminders.plan_auto(trip, db.DEFAULT_SETTINGS)
     nb = next(p for p in plan if p["kind"] == "night_before")
     assert iso(nb["due"]) == "2026-12-03T08:30:00Z"
+
+
+def test_leave_reminder_needs_a_worked_out_leave_time(client, mock):
+    day = future_day(6)
+    first = _flight(client, day, "FR4194", "STN", "BGY", "07:00", "10:00")
+    second = _flight(client, day, "FR4701", "BGY", "BRI", "12:00", "13:30")
+
+    def kinds(tid):
+        return {r["kind"] for r in client.get(f"/api/trips/{tid}").json()["reminders"]}
+    # No saved place to route from: nothing says when to leave, so no reminder pretends to.
+    assert kinds(first) == {"night_before", "checkin"} and kinds(second) == {"night_before", "checkin"}
+    client.post("/api/places", json={"name": "Home", "lat": 51.51945, "lon": -0.12697, "is_home": True})
+    for tid in (first, second):
+        client.get(f"/api/trips/{tid}/routes?refresh=1")
+    assert "leave" in kinds(first)
+    assert "leave" not in kinds(second)  # a connection: you are already at the airport
 
 
 # ------------------------------------------------------------------ app shell & data

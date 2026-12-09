@@ -61,14 +61,10 @@ def plan_auto(trip: dict, settings: dict) -> list[dict]:
         hours = float(settings.get("checkin_hours") or 24)
         out.append({"kind": "checkin", "due": dep - timedelta(hours=hours), "offset_min": -int(hours * 60)})
     if settings.get("leave_enabled", True) and not train_home:
-        leave = (trip.get("options") or {}).get("leave") or {}
-        leave_at = parse_dt(leave.get("at"))
-        if not leave_at:
-            buffer = settings["airport_buffer_min"] if trip["kind"] == "flight" else settings["station_buffer_min"]
-            guess = 60 if trip["kind"] == "flight" else 30
-            leave_at = dep - timedelta(minutes=buffer + guess)
-        out.append({"kind": "leave", "due": leave_at - timedelta(minutes=10),
-                    "offset_min": int((leave_at - dep).total_seconds() // 60) - 10})
+        leave_at = parse_dt(((trip.get("options") or {}).get("leave") or {}).get("at"))
+        if leave_at:  # only when a route from a saved place gave a time to leave
+            out.append({"kind": "leave", "due": leave_at - timedelta(minutes=10),
+                        "offset_min": int((leave_at - dep).total_seconds() // 60) - 10})
     if trip["kind"] != "flight":
         out.append({"kind": "departing_soon", "due": dep - timedelta(minutes=20), "offset_min": -20})
     return out
