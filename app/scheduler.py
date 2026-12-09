@@ -12,7 +12,6 @@ from .providers.http import ProviderError
 from .util import iso, now_utc, parse_dt, tz
 
 log = logging.getLogger("puntuale.scheduler")
-_attempts: dict[int, int] = {}
 _last_live: dict[int, float] = {}
 _last_track = [0.0]
 STALE_AFTER = timedelta(hours=3)
@@ -54,12 +53,8 @@ async def send_due_reminders(now=None) -> int:
         msg = reminders.render(rem, trip, stats.one_liner(st) if st else "", live.get_cached(trip["id"]))
         try:
             await ntfy.send(msg["title"], msg["message"], msg["tags"], msg["priority"], msg["click"])
-        except ProviderError as exc:
-            n = _attempts.get(rem["id"], 0) + 1
-            _attempts[rem["id"]] = n
-            log.warning("ntfy failed for reminder %s (attempt %s): %s", rem["id"], n, exc.message)
-            if n >= 5:
-                db.execute("UPDATE reminders SET status='failed' WHERE id=?", (rem["id"],))
+        except ProviderError as exc:  # stays pending: tried again every tick until it is STALE_AFTER late
+            log.warning("ntfy failed for reminder %s: %s", rem["id"], exc.message)
             continue
         db.execute("UPDATE reminders SET status='sent', sent=? WHERE id=?", (iso(now_utc()), rem["id"]))
         sent += 1
@@ -91,18 +86,19 @@ async def poll_live(now=None, force_trip: int | None = None) -> None:
             continue
         state = live.alert_state(trip["id"])
         alerts, new_state = live.diff_alerts(trip, status, state, settings)
-        live.store(trip["id"], status, new_state)
         if not settings.get("live_alerts", True) or (trip.get("options") or {}).get("live_alerts") is False:
-            continue
+            alerts = []
         if any(a.get("actions") for a in alerts) and \
                 itinerary.connections(trip, itinerary.legs_of(trip, db.list_trips()))["after"]:
             alerts = [{k: v for k, v in a.items() if k != "actions"} for a in alerts]  # you change planes: no tickets
-        for a in alerts:
-            try:
+        try:
+            for a in alerts:
                 await ntfy.send(a["title"], a["message"], a["tags"], a["priority"], reminders.click_url(trip["id"]),
                                 actions=a.get("actions"))
-            except ProviderError as exc:
-                log.warning("live alert not sent: %s", exc.message)
+        except ProviderError as exc:
+            log.warning("live alert not sent, the next poll tries again: %s", exc.message)
+            new_state = state  # what you were told has not changed
+        live.store(trip["id"], status, new_state)
 
 
 async def maintenance(now=None) -> None:

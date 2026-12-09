@@ -784,6 +784,35 @@ def test_disabled_reminder_kinds_stay_disabled_after_edit(client, mock):
     assert dep["due"].endswith("T04:50:00Z")
 
 
+def test_pushes_are_sent_once_ntfy_is_back(client, mock, monkeypatch):
+    from app.providers import ntfy
+    from app.providers.http import ProviderError
+    soon = now_utc().replace(microsecond=0) + timedelta(hours=1)
+    tid = db.save_trip({"kind": "flight", "code": "FR8346", "dep_code": "STN", "arr_code": "BRI", "dep_tz": "Europe/London",
+                        "sched_dep": iso(soon), "sched_arr": iso(soon + timedelta(hours=3)),
+                        "local_date": soon.date().isoformat(), "checklist": [], "options": {}})
+    rid = reminders.add_custom(tid, "Passport", now_utc() - timedelta(minutes=1))
+
+    async def cancelled(trip):
+        return {"found": True, "cancelled": True, "reason": "Strike"}
+    monkeypatch.setattr(live, "poll", cancelled)
+    send = ntfy.send
+
+    async def down(*a, **k):
+        raise ProviderError("ntfy", "network error: ConnectError")
+    monkeypatch.setattr(ntfy, "send", down)
+    for _ in range(6):  # three minutes of ticks
+        assert asyncio.run(scheduler.send_due_reminders()) == 0
+    asyncio.run(scheduler.poll_live(force_trip=tid))
+    assert live.get_cached(tid)["cancelled"] and mock.ntfy == []
+    monkeypatch.setattr(ntfy, "send", send)
+    assert asyncio.run(scheduler.send_due_reminders()) == 1
+    assert db.row("SELECT status FROM reminders WHERE id=?", (rid,))["status"] == "sent"
+    asyncio.run(scheduler.poll_live(force_trip=tid))
+    asyncio.run(scheduler.poll_live(force_trip=tid))
+    assert [m["title"] for m in mock.ntfy] == ["Passport", "❌ FR8346 is cancelled"]
+
+
 def test_reminder_switch_works_after_the_trip_was_edited(client, mock):
     older = client.post("/api/trips", json={"kind": "uk_rail", "date": future_day(4), "dep": "LST", "arr": "SSD",
                                             "dep_time": "04:40"}).json()
