@@ -162,15 +162,16 @@ async def search_places(q: str = Query(min_length=2, max_length=120)):
                             "type": "POSTCODE"})
         except ProviderError as exc:
             log.warning("postcode lookup failed: %s", exc.message)
+    stations = [{"name": f"{s['name']} station", "area": s["crs"], "lat": s["lat"], "lon": s["lon"], "type": "STATION"}
+                for s in refdata.search_stations(q, 3)]
     if transitous.configured():
         try:
             out += await transitous.geocode(q, limit=6)
         except ProviderError as exc:
-            if not out:
+            if not out and not stations:
                 raise HTTPException(502, f"Search failed: {exc.message}")
-    for s in refdata.search_stations(q, 3):
-        out.append({"name": f"{s['name']} station", "area": s["crs"], "lat": s["lat"], "lon": s["lon"], "type": "STATION"})
-    return {"results": out[:10]}
+            log.warning("place search without the geocoder: %s", exc.message)
+    return {"results": (out + stations)[:10]}
 
 
 @app.get("/api/search/stations")

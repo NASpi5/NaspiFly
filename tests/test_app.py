@@ -835,6 +835,18 @@ def test_place_search_postcode(client, mock):
     assert res[0]["type"] == "POSTCODE" and abs(res[0]["lat"] - 51.5194) < 1e-6
 
 
+def test_place_search_keeps_local_matches_when_the_geocoder_is_down(client, mock, monkeypatch):
+    from app.providers import transitous
+    from app.providers.http import ProviderError
+
+    async def down(*a, **k):
+        raise ProviderError("transitous", "HTTP 503: busy", 503)
+    monkeypatch.setattr(transitous, "geocode", down)
+    r = client.get("/api/search/places?q=Liverpool Street")
+    assert r.status_code == 200 and [x["area"] for x in r.json()["results"]] == ["LST"]
+    assert client.get("/api/search/places?q=Zzyzx").status_code == 502
+
+
 # ------------------------------------------------------------------ reminders
 
 def test_scheduler_sends_due_reminders(client, mock):
