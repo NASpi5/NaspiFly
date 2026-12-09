@@ -348,20 +348,23 @@ async function viewTrips() {
 
 /* ---------------------------------------------------------------- typeahead */
 function typeahead(input, fetcher, render, onPick) {
-  let box = null, timer = null, items = [];
+  let box = null, timer = null, items = [], asked = 0;
   const close = () => { if (box) box.remove(); box = null; };
   input.addEventListener("input", () => {
     clearTimeout(timer);
     input.dataset.code = "";
     timer = setTimeout(async () => {
-      const q = input.value.trim();
+      const q = input.value.trim(), mine = ++asked;
       if (q.length < 2) { close(); return; }
-      try { items = await fetcher(q); } catch (e) { items = []; }
+      let failed = null;
+      try { items = await fetcher(q); } catch (e) { items = []; failed = e.message; }
+      if (mine !== asked) return;  // a newer search is under way
       close();
-      if (!items.length) return;
+      if (!items.length && !failed) return;
       box = document.createElement("div");
       box.className = "suggest";
-      box.innerHTML = items.map((it, i) => `<button type="button" data-i="${i}">${render(it)}</button>`).join("");
+      box.innerHTML = failed ? `<p class="err">Search failed: ${esc(failed)}</p>`
+        : items.map((it, i) => `<button type="button" data-i="${i}">${render(it)}</button>`).join("");
       input.parentElement.appendChild(box);
       box.addEventListener("mousedown", (e) => e.preventDefault());
       $$("button", box).forEach((b) => b.addEventListener("click", () => { onPick(items[+b.dataset.i]); close(); }));
