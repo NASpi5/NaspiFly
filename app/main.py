@@ -243,12 +243,14 @@ MAX_PASS_BYTES = 15 * 1024 * 1024
 @app.post("/api/parse/boarding-pass")
 async def parse_boarding_pass(req: Request):
     """Body: the raw image or PDF. Reads the barcode on the pass (decoded here, on your Pi)."""
-    data = await req.body()
+    data = bytearray()
+    async for chunk in req.stream():
+        data += chunk
+        if len(data) > MAX_PASS_BYTES:
+            raise HTTPException(413, "That file is too big (15 MB max)")
     if not data:
         raise HTTPException(400, "No file received")
-    if len(data) > MAX_PASS_BYTES:
-        raise HTTPException(413, "That file is too big (15 MB max)")
-    return await asyncio.to_thread(booking.read_boarding_pass, data, req.headers.get("content-type"))
+    return await asyncio.to_thread(booking.read_boarding_pass, bytes(data), req.headers.get("content-type"))
 
 
 # ---------------------------------------------------------------- trips

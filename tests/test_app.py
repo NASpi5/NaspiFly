@@ -1115,3 +1115,20 @@ def test_landed_alert_has_ticket_buttons():
                                  {"delay_alert_min": 15})
     landed = alerts[-1]
     assert "arrived" in landed["title"] and landed["actions"][0]["url"] == "https://www.aerobusbcn.com"
+
+
+def test_boarding_pass_upload_stops_reading_at_the_limit(client, monkeypatch):
+    from fastapi import HTTPException
+    from starlette.requests import Request
+    from app import main
+    monkeypatch.setattr(main, "MAX_PASS_BYTES", 1000)
+    chunks = []
+
+    async def receive():
+        chunks.append(1)
+        return {"type": "http.request", "body": b"x" * 400, "more_body": len(chunks) < 50}
+    try:
+        asyncio.run(main.parse_boarding_pass(Request({"type": "http", "method": "POST", "headers": []}, receive)))
+        raise AssertionError("accepted")
+    except HTTPException as exc:
+        assert exc.status_code == 413 and len(chunks) == 3
