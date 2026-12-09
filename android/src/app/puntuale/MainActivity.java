@@ -23,7 +23,6 @@ import android.text.TextUtils;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsetsController;
-import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
@@ -127,8 +126,7 @@ public class MainActivity extends Activity {
     }
 
     private String serverUrl() {
-        String u = prefs().getString(KEY_URL, "");
-        return u == null ? "" : u;
+        return prefs().getString(KEY_URL, "");
     }
 
     /** "myserver.tailnet.ts.net:10017" -> "https://myserver.tailnet.ts.net:10017"; null if unusable. */
@@ -226,10 +224,6 @@ public class MainActivity extends Activity {
             r.setTitle(name);
             r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
-            String cookies = CookieManager.getInstance().getCookie(url);
-            if (cookies != null) {
-                r.addRequestHeader("Cookie", cookies);
-            }
             DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
             dm.enqueue(r);
             Toast.makeText(this, getString(R.string.saving, name), Toast.LENGTH_SHORT).show();
@@ -240,15 +234,16 @@ public class MainActivity extends Activity {
 
     private void showOffline(String why) {
         boolean dark = isNight();
-        String bg = dark ? "#111218" : "#f3f4fa";
-        String fg = dark ? "#e5e5ef" : "#1b1c24";
-        String btn = dark ? "#bac2ff" : "#4b58d3";
-        String btnFg = dark ? "#1c2678" : "#ffffff";
+        // the web app's colours (static/styles.css: --bg, --ink, --blue, --on-blue)
+        String bg = dark ? "#0b0d11" : "#ffffff";
+        String fg = dark ? "#eef0f4" : "#0f141c";
+        String btn = dark ? "#8fb0ff" : "#1a47c9";
+        String btnFg = dark ? "#0b1a44" : "#ffffff";
         String html = "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
                 + "<style>body{margin:0;font:16px system-ui,sans-serif;background:" + bg + ";color:" + fg
                 + ";display:flex;min-height:100vh;align-items:center;justify-content:center;text-align:center}"
                 + "main{padding:24px;max-width:340px}h1{font-size:20px}p{opacity:.75}"
-                + "button{border:0;border-radius:999px;padding:12px 22px;margin:6px;font:600 15px system-ui;background:"
+                + "button{border:0;border-radius:12px;padding:12px 22px;margin:6px;font:600 15px system-ui;background:"
                 + btn + ";color:" + btnFg + "}button.alt{background:transparent;color:" + btn + "}</style></head>"
                 + "<body><main><h1>Can't reach your server</h1>"
                 + "<p>Is Tailscale connected? Puntuale only works over your tailnet.</p>"
