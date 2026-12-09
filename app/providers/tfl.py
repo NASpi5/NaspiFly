@@ -71,20 +71,13 @@ def summarize(data: dict) -> list[dict]:
             raw = (mode_obj.get("id") or mode_obj.get("name") or "").lower()
             route_opts = lg.get("routeOptions") or []
             line = (route_opts[0].get("name") if route_opts else "") or ""
-            legs.append({
-                "mode": MODE_MAP.get(raw, "other"), "raw_mode": raw, "line": line,
-                "summary": (lg.get("instruction") or {}).get("summary"),
-                "from": (lg.get("departurePoint") or {}).get("commonName"),
-                "to": (lg.get("arrivalPoint") or {}).get("commonName"),
-                "minutes": lg.get("duration"), "disrupted": bool(lg.get("isDisrupted")),
-            })
+            legs.append({"mode": MODE_MAP.get(raw, "other"), "line": line, "minutes": lg.get("duration")})
         fare = (jn.get("fare") or {}).get("totalCost")
         out.append({
             "minutes": jn.get("duration"),
             "start": _local(jn.get("startDateTime")), "end": _local(jn.get("arrivalDateTime")),
             "transfers": max(0, sum(1 for l in legs if l["mode"] not in ("walk",)) - 1),
             "legs": legs,
-            "fare": round(fare / 100.0, 2) if isinstance(fare, (int, float)) and fare else None,
-            "currency": "GBP",
+            "fare": round(fare / 100.0, 2) if isinstance(fare, (int, float)) and fare else None,  # pounds
         })
     return out

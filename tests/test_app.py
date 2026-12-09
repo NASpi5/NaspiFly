@@ -471,9 +471,8 @@ def test_rfi_board_parsing(mock):
             + mock.rfi_row("2965", "GALLARATE", "07:20", delay="RITARDO", note="IN RITARDO-DELAYED")
             + "</table>")
     a, b, c = rfi.parse_board(html)
-    assert (a["number"], a["delay"], a["platform"], a["now"], a["operator"], a["category"], a["station"]) == \
-        ("2549", 12, "4", True, "TRENITALIA", "REG", "TARANTO")
-    assert a["note"] == "CARROZZA 1 IN CODA" and a["day"] == "20261208" and a["time"] == "07:05"
+    assert (a["number"], a["delay"], a["platform"], a["now"], a["operator"]) == ("2549", 12, "4", True, "TRENITALIA")
+    assert a["note"] == "CARROZZA 1 IN CODA"
     assert b["cancelled"] and b["delay"] is None and not b["now"]
     assert c["delay"] is None and c["delay_unknown"] and not c["cancelled"]
     assert rfi.find([a, b, c], "REG 2549") is a and rfi.find([a, b, c], "999") is None
@@ -483,9 +482,8 @@ def test_rfi_board_parsing_real_page():
     from pathlib import Path
     from app.providers import rfi
     rows = rfi.parse_board((Path(__file__).parent / "data" / "rfi_arrivals.html").read_text())
-    assert [(r["number"], r["operator"], r["station"], r["time"], r["delay"]) for r in rows] == [
-        ("9944", "ITALO", "ROMA TERMINI", "21:45", 140), ("8830", "FRECCIAROSSA", "BARI CENTRALE", "23:25", 45)]
-    assert rows[0]["category"] == "ALTA VELOCITA'" and rows[0]["platform"] is None and not rows[0]["now"]
+    assert [(r["number"], r["operator"], r["delay"]) for r in rows] == [("9944", "ITALO", 140), ("8830", "FRECCIAROSSA", 45)]
+    assert rows[0]["platform"] is None and not rows[0]["now"]
 
 
 def test_italian_train_lookup_and_live(client, mock):

@@ -148,8 +148,8 @@ def places() -> list[dict]:
     return db.rows("SELECT * FROM places ORDER BY is_home DESC, id")
 
 
-def nearest_place(lat, lon, max_km: float = NEAR_KM) -> dict | None:
-    best, best_d = None, max_km
+def nearest_place(lat, lon) -> dict | None:
+    best, best_d = None, NEAR_KM
     for p in places():
         d = haversine_km(lat, lon, p["lat"], p["lon"])
         if d <= best_d:

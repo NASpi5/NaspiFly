@@ -103,7 +103,7 @@ class _BoardParser(HTMLParser):
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         if tag == "tr" and a.get("name") == "treno" and self._cell is None:
-            self._row = {"id": (a.get("id") or "").strip(), "cells": {}, "alts": {}, "btn": None}
+            self._row = {"id": (a.get("id") or "").strip(), "cells": {}, "alts": {}}
             return
         if self._row is None:
             return
@@ -117,8 +117,6 @@ class _BoardParser(HTMLParser):
                 self._depth += 1
         elif self._cell is not None and tag == "img" and a.get("alt"):
             self._row["alts"][self._cell].append(a["alt"])
-        elif tag == "button" and (a.get("id") or "").startswith("btn_"):
-            self._row["btn"] = a["id"][4:]
 
     def handle_endtag(self, tag):
         if self._row is None:
@@ -148,20 +146,15 @@ def _row(r: dict) -> dict:
     note = _clean(info.rsplit("Informazioni", 1)[1]) if "Informazioni" in info else ""
     flag = next((k for k in cells if k.startswith("HIn")), None)
     text = f"{delay_txt} {note.upper()}"
-    day = (r.get("btn") or "")[:8]
     return {
         "number": _clean(cells.get("HTreno")) or r["id"],
         "operator": _clean((alts.get("HVettore") or [""])[0]),
-        "category": _clean((alts.get("HCategoria") or [""])[0].replace("Categoria", "")),
-        "station": _clean(cells.get("HStazione")),  # where it goes (departures) or comes from (arrivals)
-        "time": _clean(cells.get("HOrario")),
         "delay": int(delay_txt) if re.fullmatch(r"-?\d+", delay_txt) else None,
         "delay_unknown": delay_txt == "RITARDO",  # delayed, no estimate yet
         "cancelled": any(w in text for w in ("CANCELLAT", "SOPPRESS")),
         "platform": _clean(cells.get("HBinario")) or None,
         "now": bool(flag and any(_clean(x).lower() in ("si", "sì", "yes") for x in alts.get(flag, []))),
         "note": note or None,
-        "day": day if day.isdigit() else None,
     }
 
 

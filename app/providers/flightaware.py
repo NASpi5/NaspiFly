@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 from .. import config, db
 from ..util import iso, minutes_between, now_utc, parse_dt, tz
-from .http import BudgetExceeded, NotConfigured, json_body, request
+from .http import NotConfigured, ProviderError, json_body, request
 
 COST_PER_PAGE = 0.005
 PROVIDER = "flightaware"
@@ -28,7 +28,7 @@ async def flights(ident: str, start=None, end=None, max_pages: int = 1) -> list[
     if not configured():
         raise NotConfigured(PROVIDER, "FLIGHTAWARE_API_KEY not set")
     if spend_this_month() + COST_PER_PAGE * max_pages > config.FLIGHTAWARE_BUDGET_USD:
-        raise BudgetExceeded(PROVIDER, f"monthly budget ${config.FLIGHTAWARE_BUDGET_USD:.2f} reached")
+        raise ProviderError(PROVIDER, f"monthly budget ${config.FLIGHTAWARE_BUDGET_USD:.2f} reached")
     params = {"ident_type": "designator", "max_pages": max_pages}
     if start:
         params["start"] = iso(start)
@@ -50,7 +50,7 @@ async def position(fa_flight_id: str) -> dict | None:
     if not configured():
         raise NotConfigured(PROVIDER, "FLIGHTAWARE_API_KEY not set")
     if spend_this_month() + POSITION_COST > config.FLIGHTAWARE_BUDGET_USD:
-        raise BudgetExceeded(PROVIDER, f"monthly budget ${config.FLIGHTAWARE_BUDGET_USD:.2f} reached")
+        raise ProviderError(PROVIDER, f"monthly budget ${config.FLIGHTAWARE_BUDGET_USD:.2f} reached")
     resp = await request(PROVIDER, "GET", f"{config.FLIGHTAWARE_URL}/flights/{quote(fa_flight_id, safe='')}/position",
                          headers={"x-apikey": config.FLIGHTAWARE_API_KEY}, retries=1)
     db.add_usage(PROVIDER, 1, POSITION_COST)
@@ -99,12 +99,8 @@ def normalize(f: dict) -> dict:
     return {
         "source": PROVIDER,
         "source_id": f.get("fa_flight_id"),
-        "ident": f.get("ident_iata") or f.get("ident"),
         "dep_code": o.get("code_iata") or o.get("code"),
         "arr_code": d.get("code_iata") or d.get("code"),
-        "dep_name": o.get("name"), "arr_name": d.get("name"),
-        "dep_city": o.get("city"), "arr_city": d.get("city"),
-        "dep_tz": o.get("timezone"), "arr_tz": d.get("timezone"),
         "service_date": service_date,
         "sched_dep": iso(sched_dep), "sched_arr": iso(sched_arr),
         "act_dep": iso(_first(f, "actual_out", "actual_off")),
@@ -117,21 +113,16 @@ def normalize(f: dict) -> dict:
         "diverted": bool(f.get("diverted")),
         "status": f.get("status"),
         "gate_dep": f.get("gate_origin"), "terminal_dep": f.get("terminal_origin"),
-        "gate_arr": f.get("gate_destination"), "terminal_arr": f.get("terminal_destination"),
         "baggage": f.get("baggage_claim"),
         "operator_icao": f.get("operator_icao") or f.get("operator"),
     }
 
 
-async def history(ident: str, key: str, days: int = 10) -> list[dict]:
-    """Fetch the recent runs of a flight and store the finished ones as observations."""
+async def history(ident: str, key: str) -> None:
+    """Fetch the last 10 days' runs of a flight and store the finished ones as observations."""
     now = now_utc()
-    found = await flights(ident, start=now - timedelta(days=days), end=now + timedelta(days=2), max_pages=2)
-    out = []
-    for f in found:
+    for f in await flights(ident, start=now - timedelta(days=10), end=now + timedelta(days=2), max_pages=2):
         n = normalize(f)
-        out.append(n)
         finished = n["act_arr"] or n["cancelled"] or (n["act_dep"] and n["diverted"])
         if n["source_id"] and finished:
             db.upsert_observation({**n, "kind": "flight", "key": key})
-    return out

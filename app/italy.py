@@ -87,8 +87,7 @@ async def find_train(number: str, day: str, stop_id: str) -> dict | None:
         board = next((i for i, s in enumerate(stops) if rfi.norm(s["name"]) == here), 0)
     stops, board = one_run(stops, board, hit.get("headsign"))
     name = hit.get("displayName") or want
-    return {"number": want, "name": name, "category": name.split(" ")[0] if " " in name else None,
-            "operator": pretty(hit.get("agencyName")), "trip_id": hit["tripId"], "day": day,
+    return {"number": want, "name": name, "operator": pretty(hit.get("agencyName")), "trip_id": hit["tripId"],
             "origin_name": stops[0]["name"], "destination": stops[-1]["name"], "stops": stops, "board_index": board}
 
 

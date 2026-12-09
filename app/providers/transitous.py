@@ -9,7 +9,7 @@ from datetime import datetime
 
 from .. import config, db
 from ..util import iso, now_utc, parse_dt
-from .http import BudgetExceeded, NotConfigured, ProviderError, json_body, request
+from .http import NotConfigured, ProviderError, json_body, request
 
 PROVIDER = "transitous"
 VERSIONS = (7, 6, 5, 4, 3, 2, 1)
@@ -17,7 +17,7 @@ _versions: dict[str, int] = {}
 
 MODE_MAP = {
     "WALK": "walk", "BIKE": "bike", "RENTAL": "bike", "CAR": "car", "BUS": "bus", "COACH": "coach",
-    "TRAM": "tram", "SUBWAY": "subway", "METRO": "subway", "FERRY": "ferry", "AIRPLANE": "plane",
+    "TRAM": "tram", "SUBWAY": "subway", "METRO": "subway", "FERRY": "ferry",
     "RAIL": "rail", "HIGHSPEED_RAIL": "rail", "LONG_DISTANCE": "rail", "NIGHT_RAIL": "rail",
     "REGIONAL_FAST_RAIL": "rail", "REGIONAL_RAIL": "rail", "SUBURBAN": "rail", "FUNICULAR": "other",
     "AERIAL_LIFT": "other", "CABLE_CAR": "other", "ODM": "car", "FLEX": "bus",
@@ -36,7 +36,7 @@ def _check_daily_cap():
     key = f"transitous-plans-{now_utc().date().isoformat()}"
     used = db.cache_get(key) or 0
     if used >= config.TRANSITOUS_MAX_PLANS_PER_DAY:
-        raise BudgetExceeded(PROVIDER, "daily request cap reached")
+        raise ProviderError(PROVIDER, "daily request cap reached")
     db.cache_put(key, used + 1)
 
 
@@ -75,11 +75,11 @@ async def _get_versioned(endpoint: str, params: dict) -> dict:
     raise last_err or ProviderError(PROVIDER, f"no compatible /{endpoint} endpoint found")
 
 
-async def stoptimes(stop_id: str, when_utc: datetime, window_s: int, arrive_by: bool = False) -> list[dict]:
-    """Rail departures (or arrivals) at a stop from when_utc, for window_s seconds."""
+async def stoptimes(stop_id: str, when_utc: datetime, window_s: int) -> list[dict]:
+    """Rail departures at a stop from when_utc, for window_s seconds."""
     data = await _get_versioned("stoptimes", {
         "stopId": stop_id, "time": iso(when_utc), "window": str(window_s), "n": "1",
-        "arriveBy": "true" if arrive_by else "false", "mode": RAIL_MODES})
+        "arriveBy": "false", "mode": RAIL_MODES})
     return data.get("stopTimes") or []
 
 
@@ -133,17 +133,11 @@ def summarize(data: dict) -> list[dict]:
                 continue
             if legs and mode == "walk" and legs[-1]["mode"] == "walk":
                 legs[-1]["minutes"] += mins
-                legs[-1]["to"] = (lg.get("to") or {}).get("name")
                 continue
-            legs.append({
-                "mode": mode, "raw_mode": lg.get("mode"), "line": _leg_line(lg), "headsign": lg.get("headsign"),
-                "from": (lg.get("from") or {}).get("name"), "to": (lg.get("to") or {}).get("name"),
-                "minutes": mins, "agency": lg.get("agencyName"), "disrupted": bool(lg.get("cancelled")),
-                "summary": None,
-            })
+            legs.append({"mode": mode, "line": _leg_line(lg), "minutes": mins, "agency": lg.get("agencyName")})
         out.append({
             "minutes": round((it.get("duration") or 0) / 60),
             "start": iso(parse_dt(it.get("startTime"))), "end": iso(parse_dt(it.get("endTime"))),
-            "transfers": it.get("transfers", 0), "legs": legs, "fare": None, "currency": None,
+            "transfers": it.get("transfers", 0), "legs": legs, "fare": None,
         })
     return out

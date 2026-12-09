@@ -17,10 +17,10 @@ def configured() -> bool:
     return bool(config.LDB_API_KEY)
 
 
-async def board(crs: str, filter_crs: str | None = None, offset: int = 0, window: int = 120, rows: int = 15) -> dict:
+async def board(crs: str, filter_crs: str | None = None, offset: int = 0, window: int = 120) -> dict:
     if not configured():
         raise NotConfigured(PROVIDER, "LDB_API_KEY not set")
-    params = {"numRows": rows, "timeOffset": max(-120, min(119, offset)), "timeWindow": max(1, min(120, window))}
+    params = {"numRows": 15, "timeOffset": max(-120, min(119, offset)), "timeWindow": max(1, min(120, window))}
     if filter_crs:
         params.update(filterCrs=filter_crs, filterType="to")
     resp = await request(PROVIDER, "GET", f"{config.LDB_URL}/GetDepBoardWithDetails/{crs}", params=params,

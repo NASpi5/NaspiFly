@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from .. import config, db
 from ..util import iso, parse_dt, parse_timespan
-from .http import BudgetExceeded, NotConfigured, json_body, request
+from .http import NotConfigured, ProviderError, json_body, request
 
 PROVIDER = "aerodatabox"
 STATUS_UNITS = 2  # TIER 2
@@ -37,7 +37,7 @@ async def _get(path: str, params: dict | None = None, units: int = STATUS_UNITS)
         raise NotConfigured(PROVIDER, "AERODATABOX_API_KEY not set")
     cap = config.AERODATABOX_MAX_UNITS
     if cap and units_this_month() + units > cap:
-        raise BudgetExceeded(PROVIDER, f"monthly cap of {cap} units reached")
+        raise ProviderError(PROVIDER, f"monthly cap of {cap} units reached")
     base, headers = _endpoint()
     resp = await request(PROVIDER, "GET", base + path, params=params, headers=headers, retries=1)
     db.add_usage(PROVIDER, units, 0)
@@ -77,7 +77,7 @@ def _movement(node: dict) -> dict:
         "predicted": iso(_time(node, "predictedTime")),
         "runway": iso(_time(node, "runwayTime")),
         "terminal": node.get("terminal"), "gate": node.get("gate"),
-        "baggage": node.get("baggageBelt"), "checkin": node.get("checkInDesk"),
+        "baggage": node.get("baggageBelt"),
     }
 
 
@@ -85,10 +85,8 @@ def normalize_status(fc: dict) -> dict:
     airline = fc.get("airline") or {}
     return {
         "source": PROVIDER,
-        "number": (fc.get("number") or "").replace(" ", ""),
         "status": fc.get("status"),
-        "airline_name": airline.get("name"), "airline_iata": airline.get("iata"), "airline_icao": airline.get("icao"),
-        "codeshare": fc.get("codeshareStatus"),
+        "airline_name": airline.get("name"), "airline_icao": airline.get("icao"),
         "dep": _movement(fc.get("departure") or {}),
         "arr": _movement(fc.get("arrival") or {}),
     }
@@ -117,31 +115,23 @@ def share_within(percentiles: list[tuple[int, float]], limit: float) -> float | 
         return float(min(100, pts[-1][0] + 2.5))
     for (p1, d1), (p2, d2) in zip(pts, pts[1:]):
         if d1 <= limit < d2:
-            return round(p1 + (p2 - p1) * (limit - d1) / (d2 - d1), 1) if d2 != d1 else float(p1)
-    return None
+            return round(p1 + (p2 - p1) * (limit - d1) / (d2 - d1), 1)
 
 
-def panel_from_contract(entry: dict, basis: str, limit: float = 15.0) -> dict:
+def panel_from_contract(entry: dict, basis: str) -> dict:
     pct = [(int(p.get("percentile")), parse_timespan(p.get("delay"))) for p in entry.get("delayPercentiles") or []]
-    brackets = []
-    for b in entry.get("numFlightsDelayedBrackets") or []:
-        brackets.append({"from": parse_timespan(b.get("delayedFrom")), "to": parse_timespan(b.get("delayedTo")),
-                         "num": b.get("num"), "pct": b.get("percentage")})
-    pmap = dict(pct)
     return {
         "source": PROVIDER,
         "label": "AeroDataBox, long-run",
         "basis": basis,
         "n": entry.get("numConsideredFlights"),
         "period_from": entry.get("fromUtc"), "period_to": entry.get("toUtc"),
-        "airport": entry.get("airportIcao"),
         "median": parse_timespan(entry.get("medianDelay")),
-        "p75": pmap.get(75), "p90": pmap.get(90),
-        "on_time_pct": share_within(pct, limit),
-        "on_time_limit": limit,
+        "p90": dict(pct).get(90),
+        "on_time_pct": share_within(pct, 15.0),
+        "on_time_limit": 15.0,
         "late30_pct": (round(100 - share_within(pct, 30.0), 1) if share_within(pct, 30.0) is not None else None),
         "percentiles": [{"p": p, "min": d} for p, d in pct],
-        "brackets": brackets,
         "estimated": True,
     }
 

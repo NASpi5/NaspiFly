@@ -43,10 +43,10 @@ async def _post(path: str, body: dict) -> dict:
 
 
 async def service_metrics(from_crs: str, to_crs: str, from_time: str, to_time: str, from_date: str, to_date: str,
-                          days: str, tolerance=("1", "5", "15")) -> dict:
+                          days: str) -> dict:
     return await _post("serviceMetrics", {
         "from_loc": from_crs, "to_loc": to_crs, "from_time": from_time, "to_time": to_time,
-        "from_date": from_date, "to_date": to_date, "days": days, "tolerance": list(tolerance),
+        "from_date": from_date, "to_date": to_date, "days": days, "tolerance": ["1", "5", "15"],
     })
 
 
@@ -101,8 +101,6 @@ def metrics_panel(services: list[dict]) -> dict | None:
         "within": within,  # {"1": 41.0, "5": 83.0, "15": 97.0} = % arriving within N minutes
         "on_time_pct": within.get("5"),
         "on_time_limit": 5,
-        "toc": attrs.get("toc_code"),
-        "origin": attrs.get("origin_location"), "destination": attrs.get("destination_location"),
         "rids": rids,
     }
 
