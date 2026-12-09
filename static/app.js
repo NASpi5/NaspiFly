@@ -4,7 +4,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const app = $("#app");
-const state = { config: null, settings: null, places: [], add: { kind: "flight" }, timers: [] };
+const state = { config: null, places: [], add: { kind: "flight" }, timers: [], onScroll: null };
 
 /* ---------------------------------------------------------------- helpers */
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -74,8 +74,7 @@ function until(iso) {
   if (m < 60) return `in ${m} min`;
   const h = Math.round(m / 60);
   if (h < 36) return `in ${h} h`;
-  const d = Math.round(h / 24);
-  return d === 1 ? "tomorrow" : `in ${d} days`;
+  return `in ${Math.round(h / 24)} days`;
 }
 /* The yellow pill: a countdown, or what's happening once it's under way. */
 function whenLabel(t) {
@@ -107,13 +106,6 @@ const KIND = {
 const MODE_ICON = { walk: "walk", bus: "bus", coach: "bus", subway: "subway", rail: "train", tram: "tram", ferry: "ferry", plane: "plane", bike: "bike", car: "car", other: "pin" };
 
 const shortName = (n) => String(n || "").replace(/\s*(International\s+)?Airport$/i, "");
-const placeName = (t, side) => t[`${side}_city`] || t[`${side}_name`] || t[`${side}_code`] || "?";
-const routeTitle = (t) => `${placeName(t, "dep")} → ${placeName(t, "arr")}`;
-function subLine(t) {
-  if (t.kind === "flight") return [t.code, t.operator].filter(Boolean).join(" · ");
-  if (t.kind === "it_rail") return [`Train ${t.code}`, `${t.dep_name} → ${t.arr_name}`].join(" · ");
-  return `${t.dep_name} → ${t.arr_name}`;
-}
 
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 const fDayLong = (iso, tz) => fmt(iso, tz, { weekday: "long", day: "numeric", month: "long" });
@@ -176,32 +168,14 @@ function twoTap(btn, armedHtml, act) {
 function clearTimers() { state.timers.forEach(clearInterval); state.timers = []; }
 
 /* ---------------------------------------------------------------- chrome */
-function themeIcon() { return document.documentElement.getAttribute("data-theme") === "dark" ? "sun" : "moon"; }
-function bar(title, back, actions = []) {
-  return `<header class="bar">${back ? `<button class="icon-btn" data-act="back" aria-label="Back">${ic("back")}</button>` : ""}
-    <h1>${title}</h1>${actions.join("")}</header>`;
-}
-const themeBtn = () => `<button class="icon-btn" data-act="theme" aria-label="Day or night">${ic(themeIcon())}</button>`;
+const bar = (title) => `<header class="bar"><button class="icon-btn" data-act="back" aria-label="Back">${ic("back")}</button><h1>${title}</h1></header>`;
 const settingsBtn = () => `<a class="icon-btn" href="#/settings" aria-label="Settings">${ic("gear")}</a>`;
 
 function bindBar() {
   $$("[data-act=back]").forEach((b) => b.addEventListener("click", () => (history.length > 1 ? history.back() : (location.hash = "#/"))));
-  $$("[data-act=theme]").forEach((b) => b.addEventListener("click", () => {
-    const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
-    document.documentElement.setAttribute("data-theme", next);
-    try { localStorage.setItem("theme", next); } catch (e) { /* ignore */ }
-    try { if (window.PuntualeApp) window.PuntualeApp.setTheme(next); } catch (e) { /* not in the app */ }
-    b.innerHTML = ic(themeIcon());
-  }));
 }
 const errorCard = (e) => `<div class="card"><h2>Couldn't load</h2><p class="muted">${esc(e.message || e)}</p></div>`;
 
-/* ---------------------------------------------------------------- chips */
-function verdictChip(v) {
-  if (!v || !v.label) return "";
-  const pct = v.on_time_pct != null ? ` · ${Math.round(v.on_time_pct)}%` : "";
-  return `<span class="chip ${esc(v.tone)}">${ic("clock")}${esc(v.label)}${pct}</span>`;
-}
 /* Live state in a service-status board's words. */
 function liveStatus(l, kind) {
   if (!l || !l.found) return null;
@@ -217,9 +191,6 @@ function liveStatus(l, kind) {
   if (late >= 5) return { tone: "warn", text: `Delayed ${late} min` };
   if (l.unknown_delay) return { tone: "warn", text: "Delayed" };
   return { tone: "good", text: "On time" };
-}
-function reminderChip(r) {
-  return r ? `<span class="chip">${ic("bell")}${esc(fDayTime(r.due))}</span>` : "";
 }
 
 /* ---------------------------------------------------------------- photos */
@@ -395,7 +366,7 @@ const stationFetch = async (q) => (await api(`/search/stations?q=${encodeURIComp
 const stationRender = (s) => `<span class="code">${esc(s.crs)}</span><span>${esc(s.name)}</span>`;
 const airportFetch = async (q) => (await api(`/search/airports?q=${encodeURIComponent(q)}`)).results;
 const airportRender = (a) => `<span class="code">${esc(a.iata)}</span><span>${esc(a.name)}<br><span class="small muted">${esc(a.city)} · ${esc(a.country)}</span></span>`;
-const itStationFetch = async (q) => (q.trim().length < 2 ? [] : (await api(`/search/it-stations?q=${encodeURIComponent(q)}`)).results);
+const itStationFetch = async (q) => (await api(`/search/it-stations?q=${encodeURIComponent(q)}`)).results;
 const itStationRender = (s) => `<span>${ic("train", "sm")}</span><span>${esc(s.name)}${s.area ? `<br><span class="small muted">${esc(s.area)}</span>` : ""}</span>`;
 const placeFetch = async (q) => (await api(`/search/places?q=${encodeURIComponent(q)}`)).results;
 const placeRender = (p) => `<span>${ic("pin", "sm")}</span><span>${esc(p.name)}<br><span class="small muted">${esc(p.area || p.type || "")}</span></span>`;
@@ -423,9 +394,9 @@ function collectExtras() {
   const stayEl = $("#x-stay");
   if (stayEl.value.trim() && !stayEl.dataset.lat) throw new Error(STAY_PICK);
   return {
-    booking_ref: ($("#x-ref") || {}).value || null,
-    seat: ($("#x-seat") || {}).value || null,
-    notes: ($("#x-notes") || {}).value || null,
+    booking_ref: $("#x-ref").value || null,
+    seat: ($("#x-seat") || {}).value || null,  // only flights have a seat field
+    notes: $("#x-notes").value || null,
     stay: stayPicked(stayEl),
   };
 }
@@ -447,7 +418,7 @@ const showExtras = () => { $("#extras").hidden = false; };
 function viewAdd() {
   clearTimers();
   const k = state.add.kind;
-  app.innerHTML = bar("Add a trip", true) + `<main>
+  app.innerHTML = bar("Add a trip") + `<main>
     <div class="seg" role="tablist">
       ${Object.entries(KIND).map(([key, v]) => `<button class="${key === k ? "on" : ""}" data-kind="${key}">${ic(v.icon, "sm")}${esc(v.label)}</button>`).join("")}
     </div>
@@ -695,7 +666,7 @@ const onwardTitle = (t) => (t.kind === "flight" ? "After you land" : "After you 
 
 async function viewTrip(id) {
   clearTimers();
-  app.innerHTML = `<div class="topbar" id="tb" aria-hidden="true"><span id="tb-title"></span></div>
+  app.innerHTML = `<div class="topbar" aria-hidden="true"><span id="tb-title"></span></div>
     <button class="float-btn back" data-act="back" aria-label="Back">${ic("back")}</button>
     <div class="float-tools"><button class="float-btn" id="t-edit" aria-label="Edit trip">${ic("edit")}</button>
       <button class="float-btn" id="t-refresh" aria-label="Refresh">${ic("refresh")}</button></div>
@@ -1030,7 +1001,7 @@ function renderLeave(d, t) {
       <a class="btn tonal" href="${esc(mapsLink(dep.lat, dep.lon))}" ${OUT}>${ic("map", "sm")} Directions</a></div>` : "";
     return;
   }
-  const late = new Date(leave.at) < new Date() && new Date(t.sched_dep) > new Date();
+  const late = new Date(leave.at) < new Date();
   const legs = (leave.legs && leave.legs.length) ? leave.legs
     : String(leave.summary || "").split(" + ").filter((x) => x && x !== "Walk")
       .map((x) => ({ mode: LINE[x.toLowerCase().replace(/\s+line$/, "")] ? "subway" : "rail", line: x }));
@@ -1205,15 +1176,16 @@ const CENTRES = [
 
 async function viewSettings() {
   clearTimers();
-  app.innerHTML = bar("Settings", true) + `<main id="set"><div class="sk"></div><div class="sk"></div></main>`;
+  app.innerHTML = bar("Settings") + `<main id="set"><div class="sk"></div><div class="sk"></div></main>`;
   bindBar();
   const here = stillHere();
+  let s;
   try {
-    const [s, c] = await Promise.all([api("/settings"), api("/config")]);
-    state.settings = s.settings; state.places = s.places; state.config = c;
+    const [got, c] = await Promise.all([api("/settings"), api("/config")]);
+    state.places = got.places; state.config = c; s = got.settings;
   } catch (e) { if (here()) $("#set").innerHTML = errorCard(e); return; }
   if (!here()) return;
-  const s = state.settings, c = state.config, P = c.providers;
+  const c = state.config, P = c.providers;
   const prov = (key, name, extra) => `<div class="provider"><span class="dot ${P[key].configured ? "on" : ""}"></span><div class="grow">
     <div class="t1">${esc(name)}</div><div class="t2 small muted">${P[key].configured ? esc(extra || "Connected") : "Not configured"}</div></div></div>`;
   $("#set").innerHTML = `
@@ -1360,7 +1332,7 @@ window.addEventListener("hashchange", route);
 (async function boot() {
   try {
     const [c, s] = await Promise.all([api("/config"), api("/settings")]);
-    state.config = c; state.settings = s.settings; state.places = s.places;
+    state.config = c; state.places = s.places;
   } catch (e) { /* offline: views show cached data via the service worker */ }
   route();
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
