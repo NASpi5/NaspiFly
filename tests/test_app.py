@@ -149,6 +149,20 @@ def test_hourly_job_leaves_no_empty_leave_record(client, mock):
     assert db.get_trip(other)["options"]["leave"]["at"] == "2026-12-01T03:20:00Z"
 
 
+def test_cache_tidy_up_keeps_what_is_still_read(client, mock):
+    from zoneinfo import ZoneInfo
+    from app import config, photos
+    ages = {"airport-access3-STN": 100, f"{photos.CACHE}:IT:Bari": 400, "route-old": 200, "centre-paris": 200, "route-new": 0}
+    for key, days in ages.items():
+        db.cache_put(key, {"x": 1})
+        db.execute("UPDATE cache SET fetched_at=? WHERE key=?", (iso(now_utc() - timedelta(days=days)), key))
+    four = datetime.now(ZoneInfo(config.HOME_TZ)).replace(hour=4, minute=10)
+    asyncio.run(scheduler.maintenance(four.astimezone(UTC)))
+    left = {r["key"] for r in db.rows("SELECT key FROM cache WHERE key NOT LIKE 'maint-%'")}
+    # airport access points are read for 180 days and photos for good; a centre point is no use after 60 days
+    assert left == {"airport-access3-STN", f"{photos.CACHE}:IT:Bari", "route-new"}
+
+
 def test_live_flight_alerts(client, mock):
     mock.flight_day_offset = 0
     soon = datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(hours=2)

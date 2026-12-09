@@ -6,7 +6,7 @@ import asyncio
 import logging
 from datetime import timedelta
 
-from . import config, db, italy, itinerary, live, refdata, reminders, stats
+from . import config, db, italy, itinerary, live, photos, refdata, reminders, stats
 from .providers import flightaware, ntfy
 from .providers.http import ProviderError
 from .util import iso, now_utc, parse_dt, tz
@@ -135,10 +135,10 @@ async def maintenance(now=None) -> None:
                     await stats.flight_history(trip, key)
                 except ProviderError as exc:
                     log.warning("history refresh failed for trip %s: %s", trip["id"], exc.message)
-    # 3) Tidy up old cache rows.
+    # 3) Tidy up cache rows older than anything reads them (airport access points: 180 days). Photos are kept.
     if local.hour == 4:
-        cutoff = iso(now - timedelta(days=90))
-        db.execute("DELETE FROM cache WHERE fetched_at<? AND key NOT LIKE 'centre-%'", (cutoff,))
+        cutoff = iso(now - timedelta(days=180))
+        db.execute("DELETE FROM cache WHERE fetched_at<? AND key NOT LIKE ?", (cutoff, f"{photos.CACHE}:%"))
 
 
 async def track_italian(now=None) -> int:
