@@ -62,7 +62,8 @@ async def lookup_flight(number: str, day: str) -> dict:
         except ProviderError as exc:
             errors.append(f"FlightAware: {exc.message}")
     elif not candidates and flightaware.configured():
-        errors.append("FlightAware only sees ~2 days ahead; enter the route manually or add an AeroDataBox key.")
+        errors.append("FlightAware only sees ~2 days ahead; enter the route manually"
+                      + ("." if aerodatabox.configured() else " or add an AeroDataBox key."))
     if not aerodatabox.configured() and not flightaware.configured():
         errors.append("No flight data key configured, so enter the route manually.")
     return {"candidates": candidates, "error": "; ".join(errors) or (None if candidates else "Flight not found on that date.")}

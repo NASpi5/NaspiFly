@@ -107,6 +107,17 @@ def test_aerodatabox_unit_cap(client, mock, monkeypatch):
     assert db.get_usage("aerodatabox")["calls"] == 2
 
 
+def test_flight_lookup_advice_fits_the_keys_you_have(client, mock, monkeypatch):
+    from app import config
+    body = {"number": "ZZ999", "date": future_day(30)}
+    mock.adb_status = lambda number, date: []
+    err = client.post("/api/lookup/flight", json=body).json()["error"]
+    assert err == "FlightAware only sees ~2 days ahead; enter the route manually."
+    monkeypatch.setattr(config, "AERODATABOX_API_KEY", None)
+    err = client.post("/api/lookup/flight", json=body).json()["error"]
+    assert err == "FlightAware only sees ~2 days ahead; enter the route manually or add an AeroDataBox key."
+
+
 def test_live_flight_alerts(client, mock):
     mock.flight_day_offset = 0
     soon = datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(hours=2)
