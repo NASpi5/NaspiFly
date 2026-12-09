@@ -8,11 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import date, datetime
-from datetime import time as dtime
 
 from .. import config, db
-from ..util import hhmm_delay, iso, parse_hhmm, tz
+from ..util import hhmm_delay, iso, local_to_utc
 from .http import NotConfigured, json_body, request
 
 PROVIDER = "hsp"
@@ -110,13 +108,10 @@ def metrics_panel(services: list[dict]) -> dict | None:
 
 
 def _local_iso(day: str, hhmm: str | None) -> str | None:
-    if not hhmm:
-        return None
     try:
-        h, m = parse_hhmm(hhmm)
-    except ValueError:
+        return iso(local_to_utc(day, hhmm, "Europe/London"))
+    except ValueError:  # blank: no such time for this stop
         return None
-    return iso(datetime.combine(date.fromisoformat(day), dtime(h, m), tzinfo=tz("Europe/London")))
 
 
 def parse_details(det: dict, from_crs: str, to_crs: str, key: str) -> dict | None:
@@ -138,6 +133,5 @@ def parse_details(det: dict, from_crs: str, to_crs: str, key: str) -> dict | Non
         "dep_delay": hhmm_delay(dep.get("gbtt_ptd"), dep.get("actual_td")),
         "arr_delay": None if cancelled else hhmm_delay(arr.get("gbtt_pta"), arr.get("actual_ta")),
         "cancelled": cancelled, "diverted": False,
-        "reason": arr.get("late_canc_reason") or dep.get("late_canc_reason"),
         "source": PROVIDER, "source_id": d.get("rid"),
     }
