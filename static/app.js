@@ -26,6 +26,18 @@ async function api(path, opts = {}) {
   return data;
 }
 
+/* What was deleted on the server must not stay in the phone's offline copy (sw.js keeps it in this cache).
+   With a trip id: that trip's answers and the trip list. Without: everything, photos included. */
+async function forgetCached(tripId) {
+  if (!window.caches) return;
+  if (tripId == null) { await caches.delete("puntuale-data-v1"); return; }
+  const cache = await caches.open("puntuale-data-v1");
+  for (const req of await cache.keys()) {
+    const path = new URL(req.url).pathname;
+    if (path === "/api/trips" || path === `/api/trips/${tripId}` || path.startsWith(`/api/trips/${tripId}/`)) await cache.delete(req);
+  }
+}
+
 function toast(msg, ms = 3200) {
   $$(".toast").forEach((t) => t.remove());
   const t = document.createElement("div");
@@ -745,7 +757,7 @@ function bindIssues(t) {
       }
       b.disabled = true;
       try {
-        if (a.method === "DELETE") await api(`/trips/${a.trip_id}`, { method: "DELETE" });
+        if (a.method === "DELETE") { await api(`/trips/${a.trip_id}`, { method: "DELETE" }); await forgetCached(a.trip_id); }
         else await api(`/trips/${a.trip_id}`, { method: "PUT", body: a.body });
         toast(a.method === "DELETE" ? "Deleted" : "Moved");
         if (a.method === "DELETE" && a.trip_id === t.id) location.hash = "#/"; else viewTrip(t.id);
@@ -1132,7 +1144,7 @@ function renderDetails(t) {
   let armed = false;
   $("#d-del").addEventListener("click", async (e) => {
     if (!armed) { armed = true; e.currentTarget.innerHTML = `${ic("delete", "sm")} Tap again to delete`; setTimeout(() => { armed = false; }, 4000); return; }
-    await api(`/trips/${t.id}`, { method: "DELETE" }); toast("Trip deleted"); location.hash = "#/";
+    await api(`/trips/${t.id}`, { method: "DELETE" }); await forgetCached(t.id); toast("Trip deleted"); location.hash = "#/";
   });
 }
 
@@ -1274,7 +1286,7 @@ async function viewSettings() {
   let armed = false;
   $("#e-wipe").addEventListener("click", async (e) => {
     if (!armed) { armed = true; e.currentTarget.textContent = "Tap again: deletes all trips"; setTimeout(() => { armed = false; }, 4000); return; }
-    try { await api("/wipe", { method: "POST", body: { confirm: "DELETE" } }); toast("All data deleted"); state.places = []; location.hash = "#/"; }
+    try { await api("/wipe", { method: "POST", body: { confirm: "DELETE" } }); await forgetCached(); toast("All data deleted"); state.places = []; location.hash = "#/"; }
     catch (err) { toast(err.message); }
   });
 }
