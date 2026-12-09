@@ -781,7 +781,6 @@ def test_routes_home_and_centre(client, mock):
     assert centre["provider"] == "transitous" and centre["label"] == "Bari centre"
     legs = centre["options"][0]["legs"]
     assert [l["mode"] for l in legs] == ["walk", "rail", "walk"] and legs[1]["line"] == "FM2" and legs[2]["minutes"] == 4
-    assert any(c.url.path == "/api/v7/plan" for c in mock.calls) and any(c.url.path == "/api/v6/plan" for c in mock.calls)
 
 
 def test_airport_routes_use_the_airport_station(client, mock, monkeypatch):

@@ -351,7 +351,8 @@ class Mock:
         if host == "api.tfl.gov.uk":
             return httpx.Response(200, json=self.tfl(request))
         if host == "api.transitous.org":
-            assert "puntuale" in request.headers.get("User-Agent", "").lower()
+            # Transitous' policy: app name, version and a contact in the User-Agent.
+            assert request.headers["User-Agent"].startswith("Puntuale/") and os.environ["TRANSITOUS_CONTACT"] in request.headers["User-Agent"]
             if path.startswith("/api/v7/"):
                 return httpx.Response(404, text="not found")
             if path == "/api/v6/stoptimes":
@@ -386,14 +387,15 @@ class Mock:
 
 
 @pytest.fixture()
-def mock():
+def mock(monkeypatch):
     from app.providers import http as h
     m = Mock()
-    h._client = httpx.AsyncClient(transport=httpx.MockTransport(m.handler), headers={"User-Agent": "Puntuale/test (+https://github.com/example/puntuale)"})
+    real = httpx.AsyncClient  # the app builds its own client (its User-Agent, timeouts); only the wire is replaced
+    monkeypatch.setattr(h.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(m.handler), **kw))
+    h._client = None
     from app.providers import hsp, transitous
     hsp.MIN_INTERVAL_S = 0
     hsp._lock = None
-    transitous._plan_version[0] = None
     transitous._versions.clear()
     yield m
     h._client = None

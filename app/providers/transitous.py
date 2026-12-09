@@ -12,8 +12,8 @@ from ..util import iso, now_utc, parse_dt
 from .http import BudgetExceeded, NotConfigured, ProviderError, json_body, request
 
 PROVIDER = "transitous"
-_plan_version: list[int | None] = [None]
-PLAN_VERSIONS = (7, 6, 5, 4, 3, 2, 1)
+VERSIONS = (7, 6, 5, 4, 3, 2, 1)
+_versions: dict[str, int] = {}
 
 MODE_MAP = {
     "WALK": "walk", "BIKE": "bike", "RENTAL": "bike", "CAR": "car", "BUS": "bus", "COACH": "coach",
@@ -32,10 +32,6 @@ def configured() -> bool:
     return bool(config.TRANSITOUS_CONTACT)
 
 
-def _headers() -> dict:
-    return {"User-Agent": config.user_agent()}
-
-
 def _check_daily_cap():
     key = f"transitous-plans-{now_utc().date().isoformat()}"
     used = db.cache_get(key) or 0
@@ -45,35 +41,18 @@ def _check_daily_cap():
 
 
 async def plan(f_lat, f_lon, t_lat, t_lon, when_utc: datetime, arrive_by: bool = False) -> list[dict]:
-    if not configured():
-        raise NotConfigured(PROVIDER, "TRANSITOUS_CONTACT not set")
     _check_daily_cap()
     params = {"fromPlace": f"{f_lat},{f_lon}", "toPlace": f"{t_lat},{t_lon}", "time": iso(when_utc),
               "detailedTransfers": "false", "numItineraries": "4",
               "transitModes": GROUND_MODES}
     if arrive_by:
         params["arriveBy"] = "true"
-    versions = (_plan_version[0],) if _plan_version[0] else PLAN_VERSIONS
-    last_err: ProviderError | None = None
-    for v in versions:
-        try:
-            resp = await request(PROVIDER, "GET", f"{config.TRANSITOUS_URL}/api/v{v}/plan", params=params,
-                                 headers=_headers(), retries=1)
-        except ProviderError as exc:
-            last_err = exc
-            if exc.status == 404:
-                continue
-            raise
-        _plan_version[0] = v
-        db.add_usage(PROVIDER, 1, 0)
-        return summarize(json_body(PROVIDER, resp))
-    raise last_err or ProviderError(PROVIDER, "no compatible /plan endpoint found")
+    return summarize(await _get_versioned("plan", params))
 
 
 # ---------------------------------------------------------------- timetables (Italian trains)
 
 RAIL_MODES = "HIGHSPEED_RAIL,LONG_DISTANCE,NIGHT_RAIL,REGIONAL_FAST_RAIL,REGIONAL_RAIL,SUBURBAN,RAIL"
-_versions: dict[str, int] = {}
 
 
 async def _get_versioned(endpoint: str, params: dict) -> dict:
@@ -82,10 +61,9 @@ async def _get_versioned(endpoint: str, params: dict) -> dict:
         raise NotConfigured(PROVIDER, "TRANSITOUS_CONTACT not set")
     known = _versions.get(endpoint)
     last_err: ProviderError | None = None
-    for v in ((known,) if known else PLAN_VERSIONS):
+    for v in ((known,) if known else VERSIONS):
         try:
-            resp = await request(PROVIDER, "GET", f"{config.TRANSITOUS_URL}/api/v{v}/{endpoint}", params=params,
-                                 headers=_headers(), retries=1)
+            resp = await request(PROVIDER, "GET", f"{config.TRANSITOUS_URL}/api/v{v}/{endpoint}", params=params, retries=1)
         except ProviderError as exc:
             last_err = exc
             if exc.status == 404:
@@ -119,8 +97,7 @@ async def geocode(text: str, near: tuple[float, float] | None = None, place_type
         params["place"] = f"{near[0]},{near[1]}"
     if place_type:
         params["type"] = place_type
-    resp = await request(PROVIDER, "GET", f"{config.TRANSITOUS_URL}/api/v1/geocode", params=params,
-                         headers=_headers(), retries=1)
+    resp = await request(PROVIDER, "GET", f"{config.TRANSITOUS_URL}/api/v1/geocode", params=params, retries=1)
     db.add_usage(PROVIDER, 1, 0)
     out = []
     for m in json_body(PROVIDER, resp) or []:
