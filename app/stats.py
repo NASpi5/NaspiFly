@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import date, timedelta
+from datetime import timedelta
 
 from . import db, refdata
 from .providers import aerodatabox, flightaware, hsp
@@ -31,7 +31,6 @@ def local_hhmm(trip: dict) -> str:
 def panel_from_observations(obs: list[dict], limit: float, label: str, source: str) -> dict | None:
     if not obs:
         return None
-    n = len(obs)
     cancelled = sum(1 for o in obs if o["cancelled"])
     delays = []
     basis_arr = 0
@@ -67,7 +66,6 @@ def panel_from_observations(obs: list[dict], limit: float, label: str, source: s
         "on_time_pct": round(100.0 * on_time / counted, 1),
         "on_time_limit": limit,
         "median": percentile(delays, 0.5),
-        "p75": percentile(delays, 0.75),
         "p90": percentile(delays, 0.9),
         "late30_pct": round(100.0 * (sum(1 for d in delays if d > 30) + cancelled) / counted, 1),
         "cancelled": cancelled,
@@ -254,7 +252,3 @@ def fmt_delay(m: float | None) -> str:
     if m <= 0:
         return f"{abs(m)} min early" if m < 0 else "none"
     return f"+{m} min"
-
-
-def date_minus(d: date, days: int) -> str:
-    return (d - timedelta(days=days)).isoformat()

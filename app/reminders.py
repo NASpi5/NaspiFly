@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, time, timedelta
+from datetime import datetime, time, timedelta
 
 from . import config, db, itinerary, routing
 from .providers.http import ProviderError
@@ -56,17 +56,16 @@ def plan_auto(trip: dict, settings: dict) -> list[dict]:
         night = datetime.combine(local_dep.date() - timedelta(days=1), time(h, m), tzinfo=tz(zone))
         if local_dep.hour >= 15:  # afternoon/evening departures: remind the same morning instead
             night = datetime.combine(local_dep.date(), time(8, 30), tzinfo=tz(zone))
-        out.append({"kind": "night_before", "due": night.astimezone(dep.tzinfo), "offset_min": None})
+        out.append({"kind": "night_before", "due": night.astimezone(dep.tzinfo)})
     if trip["kind"] == "flight" and settings.get("checkin_enabled", True):
         hours = float(settings.get("checkin_hours") or 24)
-        out.append({"kind": "checkin", "due": dep - timedelta(hours=hours), "offset_min": -int(hours * 60)})
+        out.append({"kind": "checkin", "due": dep - timedelta(hours=hours)})
     if settings.get("leave_enabled", True) and not train_home:
         leave_at = parse_dt(((trip.get("options") or {}).get("leave") or {}).get("at"))
         if leave_at:  # only when a route from a saved place gave a time to leave
-            out.append({"kind": "leave", "due": leave_at - timedelta(minutes=10),
-                        "offset_min": int((leave_at - dep).total_seconds() // 60) - 10})
+            out.append({"kind": "leave", "due": leave_at - timedelta(minutes=10)})
     if trip["kind"] != "flight":
-        out.append({"kind": "departing_soon", "due": dep - timedelta(minutes=20), "offset_min": -20})
+        out.append({"kind": "departing_soon", "due": dep - timedelta(minutes=20)})
     return out
 
 
@@ -78,20 +77,19 @@ def sync_auto(trip: dict) -> None:
     plan = {r["kind"]: r for r in plan_auto(trip, db.get_settings()) if r["due"] > now}
     for kind, old in existing.items():
         if kind in plan:
-            db.execute("UPDATE reminders SET due=?, offset_min=?, status='pending', sent=NULL WHERE id=?",
-                       (iso(plan[kind]["due"]), plan[kind]["offset_min"], old["id"]))
+            db.execute("UPDATE reminders SET due=?, status='pending', sent=NULL WHERE id=?",
+                       (iso(plan[kind]["due"]), old["id"]))
         elif old["status"] != "sent":
             db.execute("DELETE FROM reminders WHERE id=?", (old["id"],))
     for kind, r in plan.items():
         if kind not in existing:
-            db.execute(
-                "INSERT INTO reminders(trip_id, kind, title, body, due, offset_min, auto, enabled) VALUES(?,?,?,?,?,?,1,1)",
-                (trip["id"], kind, kind.replace("_", " ").title(), "", iso(r["due"]), r["offset_min"]))
+            db.execute("INSERT INTO reminders(trip_id, kind, title, due, auto, enabled) VALUES(?,?,?,?,1,1)",
+                       (trip["id"], kind, kind.replace("_", " ").title(), iso(r["due"])))
 
 
 def add_custom(trip_id: int, text: str, due_utc: datetime) -> int:
-    return db.execute("INSERT INTO reminders(trip_id, kind, title, body, due, auto, enabled) VALUES(?,?,?,?,?,0,1)",
-                      (trip_id, "custom", text.strip()[:200], "", iso(due_utc)))
+    return db.execute("INSERT INTO reminders(trip_id, kind, title, due, auto, enabled) VALUES(?,?,?,?,0,1)",
+                      (trip_id, "custom", text.strip()[:200], iso(due_utc)))
 
 
 def render(rem: dict, trip: dict, stats_line: str = "", live: dict | None = None) -> dict:
@@ -196,7 +194,3 @@ async def compute_leave(trip: dict, refresh: bool = False) -> dict | None:
              "arrive": best.get("end"), "target_arrival": g.get("target_arrival"), "to": trip.get("dep_name")}
     trip["options"] = db.merge_options(trip["id"], {"leave": leave})
     return leave
-
-
-def next_due_date(d: date) -> str:
-    return d.isoformat()

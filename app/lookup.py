@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from . import italy, refdata
 from .providers import aerodatabox, flightaware, rfi, transitous
 from .providers.http import ProviderError
-from .util import iso, local_to_utc, now_utc, parse_dt
+from .util import iso, local_to_utc, now_utc
 
 
 def _airport_fields(prefix: str, code: str | None, override: dict | None = None) -> dict:
@@ -142,7 +142,6 @@ async def it_train(number: str, day: str, dep_name: str, arr_name: str, dep_time
             sched_arr += timedelta(days=1)
     trip = {
         "kind": "it_rail", "code": italy.digits(number), "operator": (operator or "").strip()[:40] or None,
-        "vt_origin_code": None, "vt_origin_name": None,
         "dep_code": dep_code, "dep_name": italy.pretty(dep_name), "dep_city": None, "dep_country": "IT", "dep_tz": "Europe/Rome",
         "arr_code": arr_code, "arr_name": italy.pretty(arr_name), "arr_city": None, "arr_country": "IT", "arr_tz": "Europe/Rome",
         "dep_lat": None, "dep_lon": None, "arr_lat": None, "arr_lon": None,
@@ -174,8 +173,3 @@ async def it_train(number: str, day: str, dep_name: str, arr_name: str, dep_time
 def default_checklist(kind: str, settings: dict) -> list[dict]:
     items = settings["checklist_flight"] if kind == "flight" else settings["checklist_train"]
     return [{"text": t, "done": False} for t in items]
-
-
-def check_times(trip: dict) -> None:
-    if not parse_dt(trip.get("sched_dep")):
-        raise ValueError("Departure time missing.")

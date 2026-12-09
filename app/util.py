@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timezone
 from zoneinfo import ZoneInfo
 
 UTC = timezone.utc
@@ -132,10 +132,6 @@ def month_key(dt: datetime | None = None) -> str:
     return (dt or now_utc()).strftime("%Y-%m")
 
 
-def clamp(v, lo, hi):
-    return max(lo, min(hi, v))
-
-
 def percentile(sorted_vals: list[float], q: float) -> float | None:
     if not sorted_vals:
         return None
@@ -147,7 +143,3 @@ def percentile(sorted_vals: list[float], q: float) -> float | None:
     if lo == hi:
         return sorted_vals[int(pos)]
     return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (pos - lo)
-
-
-def add_minutes(dt: datetime, minutes: float) -> datetime:
-    return dt + timedelta(minutes=minutes)

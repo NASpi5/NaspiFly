@@ -91,14 +91,6 @@ def connect() -> sqlite3.Connection:
         return _conn
 
 
-def close():
-    global _conn
-    with _lock:
-        if _conn is not None:
-            _conn.close()
-            _conn = None
-
-
 def rows(sql: str, params: tuple | dict = ()) -> list[dict]:
     with _lock:
         return [dict(r) for r in connect().execute(sql, params).fetchall()]
@@ -207,7 +199,7 @@ def list_trips() -> list[dict]:
 TRIP_COLUMNS = (
     "kind", "code", "dep_code", "dep_name", "dep_city", "dep_country", "dep_lat", "dep_lon", "dep_tz",
     "arr_code", "arr_name", "arr_city", "arr_country", "arr_lat", "arr_lon", "arr_tz",
-    "sched_dep", "sched_arr", "local_date", "airline_icao", "operator", "vt_origin_code", "vt_origin_name",
+    "sched_dep", "sched_arr", "local_date", "airline_icao", "operator",
     "booking_ref", "seat", "notes", "stay_name", "stay_lat", "stay_lon", "checklist", "options",
 )
 
@@ -278,8 +270,7 @@ def upsert_observation(o: dict) -> None:
     )
 
 
-def observations(kind: str, key: str, dep_code: str | None = None, since_date: str | None = None,
-                 source: str | None = None) -> list[dict]:
+def observations(kind: str, key: str, dep_code: str | None = None, since_date: str | None = None) -> list[dict]:
     sql = "SELECT * FROM observations WHERE kind=? AND key=?"
     params: list = [kind, key]
     if dep_code:
@@ -288,7 +279,4 @@ def observations(kind: str, key: str, dep_code: str | None = None, since_date: s
     if since_date:
         sql += " AND service_date>=?"
         params.append(since_date)
-    if source:
-        sql += " AND source=?"
-        params.append(source)
     return rows(sql + " ORDER BY service_date DESC", tuple(params))

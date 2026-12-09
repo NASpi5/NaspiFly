@@ -690,7 +690,7 @@ def _airborne_flight(client):
     tid = r.json()["id"]
     now = datetime.now(UTC)
     live.store(tid, {"source": "flightaware", "found": True, "status": "En Route", "dep_act": (now - timedelta(minutes=50)).isoformat(),
-                     "arr_est": (now + timedelta(minutes=110)).isoformat(), "fa_id": "RYR8346-1796-airline-0001", "fa_ident": "RYR8346"})
+                     "arr_est": (now + timedelta(minutes=110)).isoformat(), "fa_id": "RYR8346-1796-airline-0001"})
     return tid
 
 

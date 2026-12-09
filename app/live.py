@@ -7,7 +7,7 @@ from datetime import timedelta
 
 from . import db, italy, refdata, tickets
 from .providers import aerodatabox, flightaware, ldb
-from .providers.http import NotConfigured, ProviderError
+from .providers.http import NotConfigured
 from .util import iso, minutes_between, now_utc, parse_dt, tz
 
 log = logging.getLogger("puntuale.live")
@@ -95,9 +95,8 @@ async def _poll_flight(trip: dict) -> dict:
             "dep_sched": best["sched_dep"], "dep_est": best["est_dep"], "dep_act": best["act_dep"],
             "arr_sched": best["sched_arr"], "arr_est": best["est_arr"], "arr_act": best["act_arr"],
             "dep_delay_now": best["dep_delay_now"], "arr_delay_now": best["arr_delay_now"],
-            "gate": best["gate_dep"], "terminal": best["terminal_dep"],
-            "arr_gate": best["gate_arr"], "arr_terminal": best["terminal_arr"], "baggage": best["baggage"],
-            "fa_id": best["source_id"], "fa_ident": ident,
+            "gate": best["gate_dep"], "terminal": best["terminal_dep"], "baggage": best["baggage"],
+            "fa_id": best["source_id"],
         }
     if aerodatabox.configured():
         local_date = trip["local_date"]
@@ -118,8 +117,7 @@ async def _poll_flight(trip: dict) -> dict:
             "arr_act": a["runway"] if status.lower() == "arrived" else None,
             "dep_delay_now": minutes_between(parse_dt(dep_est), parse_dt(d["sched"])),
             "arr_delay_now": minutes_between(parse_dt(arr_est), parse_dt(a["sched"])),
-            "gate": d["gate"], "terminal": d["terminal"], "arr_gate": a["gate"], "arr_terminal": a["terminal"],
-            "baggage": a["baggage"],
+            "gate": d["gate"], "terminal": d["terminal"], "baggage": a["baggage"],
         }
     raise NotConfigured("live", "no flight live source configured")
 
@@ -225,9 +223,3 @@ def diff_alerts(trip: dict, live: dict, state: dict, settings: dict) -> tuple[li
 def _hhmm(dt_iso, zone) -> str:
     dt = parse_dt(dt_iso)
     return dt.astimezone(tz(zone)).strftime("%H:%M") if dt else "?"
-
-
-def safe_error(exc: Exception) -> str:
-    if isinstance(exc, ProviderError):
-        return exc.message
-    return exc.__class__.__name__

@@ -78,7 +78,7 @@ def health():
 @app.get("/api/config")
 def get_config():
     return {
-        "version": config.VERSION, "home_tz": config.HOME_TZ, "public_url": config.PUBLIC_URL,
+        "version": config.VERSION, "home_tz": config.HOME_TZ,
         "photos": config.DESTINATION_PHOTOS,
         "providers": {
             "flightaware": {"configured": flightaware.configured(), "spend": flightaware.spend_this_month(),
@@ -140,14 +140,6 @@ def add_place(p: PlaceIn):
     return {"id": pid, "places": routing.places()}
 
 
-@app.put("/api/places/{pid}")
-def edit_place(pid: int, p: PlaceIn):
-    if p.is_home:
-        db.execute("UPDATE places SET is_home=0")
-    db.execute("UPDATE places SET name=?, lat=?, lon=?, is_home=? WHERE id=?", (p.name.strip(), p.lat, p.lon, int(p.is_home), pid))
-    return {"places": routing.places()}
-
-
 @app.delete("/api/places/{pid}")
 def delete_place(pid: int):
     db.execute("DELETE FROM places WHERE id=?", (pid,))
@@ -177,7 +169,7 @@ async def search_places(q: str = Query(min_length=2, max_length=120)):
                 raise HTTPException(502, f"Search failed: {exc.message}")
     for s in refdata.search_stations(q, 3):
         out.append({"name": f"{s['name']} station", "area": s["crs"], "lat": s["lat"], "lon": s["lon"], "type": "STATION"})
-    return {"results": out[:10], "geocoder": transitous.configured()}
+    return {"results": out[:10]}
 
 
 @app.get("/api/search/stations")
@@ -279,8 +271,6 @@ class TripIn(BaseModel):
     arr: str | None = Field(default=None, max_length=8)
     dep_time: str | None = Field(default=None, max_length=5)
     arr_time: str | None = Field(default=None, max_length=5)
-    origin_code: str | None = Field(default=None, max_length=12)
-    origin_name: str | None = Field(default=None, max_length=80)
     dep_name: str | None = Field(default=None, max_length=80)
     arr_name: str | None = Field(default=None, max_length=80)
     dep_code: str | None = Field(default=None, max_length=80)
@@ -361,9 +351,6 @@ def _trip_out(trip: dict, full: bool = False) -> dict:
         ("live" if live.window(trip, now, lv)[0] else "upcoming")
     out["verdict"] = (trip.get("options") or {}).get("verdict")
     out["live"] = lv if out["state"] != "upcoming" else None
-    nxt = db.row("SELECT kind, title, due FROM reminders WHERE trip_id=? AND status='pending' AND enabled=1 "
-                 "ORDER BY due LIMIT 1", (trip["id"],))
-    out["next_reminder"] = nxt
     out["photo"] = photos.cached_for_trip(trip)
     out["track_url"] = track_url(trip, out["live"])
     if full:
@@ -379,9 +366,6 @@ def _trip_out(trip: dict, full: bool = False) -> dict:
             if r["auto"]:
                 r["title"] = reminders.render(r, trip)["title"]
     return out
-
-
-booking_key = itinerary.booking_key
 
 
 def track_url(trip: dict, lv: dict | None) -> str | None:
@@ -578,8 +562,7 @@ async def trip_live(tid: int, refresh: bool = False):
     if refresh:
         await scheduler.poll_live(force_trip=tid)
     lv = live.get_cached(tid)
-    inside, cadence = live.window(trip, lv=lv)
-    return {"live": lv, "in_window": inside, "cadence_s": cadence}
+    return {"live": lv, "in_window": live.window(trip, lv=lv)[0]}
 
 
 @app.get("/api/trips/{tid}/routes")
@@ -613,9 +596,7 @@ async def trip_routes(tid: int, refresh: bool = False):
         departure = {"name": trip.get("dep_name") or trip.get("dep_code"), "lat": lat, "lon": lon}
     tix = tickets.for_trip(trip, onward.get("routes")) if not conn["after"] else None
     return {"onward": onward, "leave": (trip.get("options") or {}).get("leave"), "departure": departure,
-            "tickets": tix,
-            "attribution": {"tfl": "Powered by TfL Open Data", "transitous": "https://transitous.org/sources/",
-                            "osm": "© OpenStreetMap contributors"}}
+            "tickets": tix}
 
 
 class ReminderIn(BaseModel):
