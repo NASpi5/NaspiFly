@@ -870,10 +870,13 @@ function renderLive(d, t) {
 }
 
 /* The flight on a map, drawn by the Pi: coastlines, the route, the plane. */
+const mapAsked = new Set();  // trips whose map is on its way: a second ask would buy a second position
 async function loadMap(t) {
+  if (mapAsked.has(t.id)) return;
+  mapAsked.add(t.id);
   const here = stillHere();
   let m;
-  try { m = await api(`/trips/${t.id}/map`); } catch (e) { return; }
+  try { m = await api(`/trips/${t.id}/map`); } catch (e) { return; } finally { mapAsked.delete(t.id); }
   if (!here()) return;
   const box = $("#c-map");
   if (!box || !m.map) { if (box) box.remove(); return; }
