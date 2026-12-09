@@ -56,7 +56,7 @@ SCHEMA = [
         provider TEXT NOT NULL, month TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0,
         PRIMARY KEY (provider, month));
     """,
-    # v2: "leave" records with no time in them (the hourly job used to store its once-a-day marker as one)
+    # v2: drop "leave" records that hold no time, only the hourly job's once-a-day marker
     """
     UPDATE trips SET options=json_remove(options, '$.leave')
     WHERE json_valid(options) AND json_type(options, '$.leave') IS NOT NULL AND json_extract(options, '$.leave.at') IS NULL;
