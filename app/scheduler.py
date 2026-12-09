@@ -6,7 +6,7 @@ import asyncio
 import logging
 from datetime import timedelta
 
-from . import config, db, italy, itinerary, live, reminders, stats
+from . import config, db, italy, itinerary, live, refdata, reminders, stats
 from .providers import flightaware, ntfy
 from .providers.http import ProviderError
 from .util import iso, now_utc, parse_dt, tz
@@ -126,14 +126,15 @@ async def maintenance(now=None) -> None:
             budget -= 1
             if await reminders.compute_leave(trip):
                 reminders.sync_auto(db.get_trip(trip["id"]))
-    # 2) Daily history refresh for upcoming flights (every 2nd day, to stay inside the free FlightAware budget).
-    if local.hour == 3 and flightaware.configured():
+    # 2) FlightAware history for upcoming flights, every 2nd day to stay inside its free budget.
+    if local.hour == 3 and flightaware.configured() and local.toordinal() % 2 == 0:
         for trip in trips:
-            if trip["kind"] == "flight" and parse_dt(trip["sched_dep"]) > now and local.toordinal() % 2 == 0:
+            key = refdata.flight_key(trip.get("code") or "") if trip["kind"] == "flight" else None
+            if key and parse_dt(trip["sched_dep"]) > now:
                 try:
-                    await stats.trip_stats(trip, refresh=False)
-                except Exception:  # noqa: BLE001
-                    log.exception("history refresh failed for trip %s", trip["id"])
+                    await stats.flight_history(trip, key)
+                except ProviderError as exc:
+                    log.warning("history refresh failed for trip %s: %s", trip["id"], exc.message)
     # 3) Tidy up old cache rows.
     if local.hour == 4:
         cutoff = iso(now - timedelta(days=90))

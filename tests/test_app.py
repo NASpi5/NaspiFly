@@ -118,6 +118,19 @@ def test_flight_lookup_advice_fits_the_keys_you_have(client, mock, monkeypatch):
     assert err == "FlightAware only sees ~2 days ahead; enter the route manually or add an AeroDataBox key."
 
 
+def test_nightly_history_refresh_asks_flightaware_only(client, mock):
+    from zoneinfo import ZoneInfo
+    from app import config
+    _flight(client, future_day(5), "FR8346", "STN", "BRI", "06:25", "10:05")
+    night = datetime.now(ZoneInfo(config.HOME_TZ)).replace(hour=3, minute=10) + timedelta(days=1)
+    night += timedelta(days=night.toordinal() % 2)  # the refresh runs every second day
+    mock.calls.clear()
+    asyncio.run(scheduler.maintenance(night.astimezone(UTC)))
+    hosts = {c.url.host for c in mock.calls}
+    assert "aeroapi.flightaware.com" in hosts and "aerodatabox.p.rapidapi.com" not in hosts
+    assert db.observations("flight", "FR8346")
+
+
 def test_live_flight_alerts(client, mock):
     mock.flight_day_offset = 0
     soon = datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(hours=2)

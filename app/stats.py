@@ -127,6 +127,15 @@ async def trip_stats(trip: dict, refresh: bool = False) -> dict:
             "errors": errors, "notes": notes, "updated": iso(now_utc())}
 
 
+async def flight_history(trip: dict, key: str, refresh: bool = False) -> None:
+    """Store the flight's recent runs from FlightAware, unless that was done in the last 20 hours."""
+    ck = f"fa-hist-{key}-{trip.get('dep_code')}"
+    age = db.cache_age_s(ck)
+    if age is None or age > 20 * 3600 or (refresh and age > 3600):
+        await flightaware.history(refdata.flightaware_ident(trip.get("code") or "", trip.get("airline_icao")), key)
+        db.cache_put(ck, {"ok": True})
+
+
 async def _flight_panels(trip, key, refresh, panels, errors, notes, today):
     if not refdata.flight_key(trip.get("code") or ""):
         code = trip.get("code") or ""
@@ -135,15 +144,10 @@ async def _flight_panels(trip, key, refresh, panels, errors, notes, today):
                      if code else "Add the flight number (like BA2558) to see how often it's late.")
         return
     if flightaware.configured():
-        ck = f"fa-hist-{key}-{trip.get('dep_code')}"
-        age = db.cache_age_s(ck)
-        if age is None or age > 20 * 3600 or (refresh and age > 3600):
-            ident = refdata.flightaware_ident(trip.get("code") or "", trip.get("airline_icao"))
-            try:
-                await flightaware.history(ident, key)
-                db.cache_put(ck, {"ok": True})
-            except ProviderError as exc:
-                errors.append(f"FlightAware: {exc.message}")
+        try:
+            await flight_history(trip, key, refresh)
+        except ProviderError as exc:
+            errors.append(f"FlightAware: {exc.message}")
     obs = db.observations("flight", key, dep_code=trip.get("dep_code"),
                           since_date=(today - timedelta(days=90)).isoformat())
     p = panel_from_observations(obs, FLIGHT_LIMIT, "Recent runs, FlightAware", "flightaware")
