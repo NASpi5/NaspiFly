@@ -414,7 +414,8 @@ function bindExtras(saveFn) {
     btn.disabled = true;
     try {
       const trip = await saveFn();
-      toast("Trip saved. Reminders are set.");
+      const n = trip.reminders.filter((r) => r.status === "pending" && r.enabled).length;
+      toast(n ? `Trip saved. ${n} ${n === 1 ? "reminder" : "reminders"} set.` : "Trip saved. No reminders set.");
       location.hash = `#/trip/${trip.id}`;
     } catch (err) { toast(err.message); btn.disabled = false; }
   });
@@ -713,15 +714,19 @@ async function viewTrip(id) {
   renderReminders(t); renderChecklist(t); renderDetails(t); bindIssues(t);
   const load = (refresh) => {
     const r = refresh ? "?refresh=1" : "";
-    api(`/trips/${id}/stats${r}`).then(renderPunct).catch((e) => { $("#c-punct").innerHTML = `<h2>How punctual it is</h2><div class="panel"><p class="err">${esc(e.message)}</p></div>`; });
-    api(`/trips/${id}/routes${r}`).then((d) => renderRoutes(d, t)).catch((e) => { $("#c-routes").innerHTML = fold(onwardTitle(t), "Couldn't load routes", `<div class="panel"><p class="err">${esc(e.message)}</p></div>`); });
-    if (t.state !== "past") {
-      api(`/trips/${id}/live${r}`).then((d) => renderLive(d, t)).catch(() => {});
-    }
+    return Promise.all([
+      api(`/trips/${id}/stats${r}`).then(renderPunct).catch((e) => { $("#c-punct").innerHTML = `<h2>How punctual it is</h2><div class="panel"><p class="err">${esc(e.message)}</p></div>`; }),
+      api(`/trips/${id}/routes${r}`).then((d) => renderRoutes(d, t)).catch((e) => { $("#c-routes").innerHTML = fold(onwardTitle(t), "Couldn't load routes", `<div class="panel"><p class="err">${esc(e.message)}</p></div>`); }),
+      // opening a trip offline is normal and the status box says when it was last updated; a refresh you asked for reports its failure
+      t.state !== "past" && api(`/trips/${id}/live${r}`).then((d) => renderLive(d, t)).catch((e) => { if (refresh) toast(`Live status not refreshed: ${e.message}`); }),
+    ]);
   };
   load(false);
   $("#t-refresh").addEventListener("click", async (e) => {
-    const b = e.currentTarget; b.classList.add("spin"); load(true); setTimeout(() => b.classList.remove("spin"), 1800);
+    const b = e.currentTarget;
+    b.disabled = true; b.classList.add("spin");
+    await load(true);
+    b.disabled = false; b.classList.remove("spin");
   });
   if (t.state === "live") state.timers.push(setInterval(() => api(`/trips/${id}/live`).then((d) => renderLive(d, t)).catch(() => {}), 60000));
 }
@@ -1247,16 +1252,14 @@ async function viewSettings() {
       Typeface: Barlow by Jeremy Tribby (SIL Open Font License).</p>
       ${window.PuntualeApp ? `<div class="actions"><button class="btn tonal" id="a-server">Change server address</button></div>` : ""}</div>`;
 
-  // appearance: automatic follows the phone
+  // appearance
   const themeNow = () => { try { return localStorage.getItem("theme") || "system"; } catch (e) { return "system"; } };
   const markTheme = () => $$("[data-theme-pick]").forEach((b) => { const on = b.dataset.themePick === themeNow(); b.classList.toggle("on", on); b.setAttribute("aria-checked", on); });
   markTheme();
   $$("[data-theme-pick]").forEach((b) => b.addEventListener("click", () => {
     const k = b.dataset.themePick;
     try { if (k === "system") localStorage.removeItem("theme"); else localStorage.setItem("theme", k); } catch (e) { /* storage blocked */ }
-    const t = k === "system" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : k;
-    document.documentElement.setAttribute("data-theme", t);
-    try { if (window.PuntualeApp) window.PuntualeApp.setTheme(t); } catch (e) { /* not in the app */ }
+    applyTheme();
     markTheme();
   }));
 
