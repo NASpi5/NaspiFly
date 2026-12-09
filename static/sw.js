@@ -1,4 +1,4 @@
-// Offline shell + last-known trip data, so your trips still open at the gate with no signal.
+// Offline shell + last-known trip data, so a trip you have opened before still opens at the gate with no signal.
 const SHELL = "puntuale-shell-v5";
 const DATA = "puntuale-data-v1";
 const ASSETS = ["/", "/styles.css", "/app.js", "/theme.js", "/manifest.webmanifest", "/icons/favicon.svg", "/icons/icon-192.png",
@@ -34,7 +34,8 @@ self.addEventListener("fetch", (e) => {
     }).catch(() => caches.match(e.request).then((hit) => hit || new Response(JSON.stringify({ detail: "Offline" }), { status: 503, headers: { "Content-Type": "application/json" } }))));
     return;
   }
-  e.respondWith(fetch(e.request).then((resp) => {
+  // "no-cache": ask the server every time, so the browser's own cache can't pair a new page with an old app.js
+  e.respondWith(fetch(e.request, { cache: "no-cache" }).then((resp) => {
     if (resp.ok) { const copy = resp.clone(); caches.open(SHELL).then((c) => c.put(e.request, copy)); }
     return resp;
   }).catch(() => caches.match(e.request).then((hit) => hit || caches.match("/"))));
