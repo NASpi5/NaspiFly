@@ -13,7 +13,7 @@ from .util import day_type, iso, now_utc, parse_dt, parse_hhmm, percentile, tz
 log = logging.getLogger("puntuale.stats")
 FLIGHT_LIMIT = 15.0
 TRAIN_LIMIT = 5.0
-_bg_tasks: set[str] = set()
+_bg_tasks: dict[str, asyncio.Task] = {}  # per-run detail fetches under way; holding the task keeps it alive
 
 
 def trip_key(trip: dict) -> str:
@@ -220,7 +220,6 @@ async def _uk_rail_panels(trip, key, refresh, panels, errors, notes, today):
 def start_hsp_details(trip: dict, key: str, rids: list[str]) -> None:
     if key in _bg_tasks:
         return
-    _bg_tasks.add(key)
 
     async def run():
         try:
@@ -234,9 +233,9 @@ def start_hsp_details(trip: dict, key: str, rids: list[str]) -> None:
                 if obs:
                     db.upsert_observation(obs)
         finally:
-            _bg_tasks.discard(key)
+            _bg_tasks.pop(key, None)
 
-    asyncio.get_running_loop().create_task(run())
+    _bg_tasks[key] = asyncio.get_running_loop().create_task(run())
 
 
 def one_liner(stats: dict) -> str:
