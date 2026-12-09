@@ -14,5 +14,7 @@ services:
     volumes:
       - ./data:/data
     mem_limit: 256m
+    memswap_limit: 256m  # no swap on top of the memory limit
+    cpus: 2
     labels:
       com.centurylinklabs.watchtower.enable: "false"  # locally built image, Watchtower can't update it
