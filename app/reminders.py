@@ -71,20 +71,24 @@ def plan_auto(trip: dict, settings: dict) -> list[dict]:
 
 
 def sync_auto(trip: dict) -> None:
-    """Replace the trip's pending automatic reminders, keeping kinds you switched off switched off."""
-    settings = db.get_settings()
-    existing = db.rows("SELECT * FROM reminders WHERE trip_id=? AND auto=1", (trip["id"],))
-    disabled = {r["kind"] for r in existing if not r["enabled"]}
-    sent = {r["kind"] for r in existing if r["status"] == "sent"}
-    db.execute("DELETE FROM reminders WHERE trip_id=? AND auto=1 AND status!='sent'", (trip["id"],))
+    """Bring the trip's automatic reminders in line with the plan. A reminder that stays keeps its id and its
+    on/off switch; one that was sent is left as it is."""
+    existing = {r["kind"]: r for r in db.rows("SELECT * FROM reminders WHERE trip_id=? AND auto=1", (trip["id"],))}
     now = now_utc()
-    for r in plan_auto(trip, settings):
-        if r["kind"] in sent or r["due"] <= now:
+    plan = {r["kind"]: r for r in plan_auto(trip, db.get_settings()) if r["due"] > now}
+    for kind, old in existing.items():
+        if old["status"] == "sent":
             continue
-        db.execute(
-            "INSERT INTO reminders(trip_id, kind, title, body, due, offset_min, auto, enabled) VALUES(?,?,?,?,?,?,1,?)",
-            (trip["id"], r["kind"], r["kind"].replace("_", " ").title(), "", iso(r["due"]), r["offset_min"],
-             0 if r["kind"] in disabled else 1))
+        if kind in plan:
+            db.execute("UPDATE reminders SET due=?, offset_min=?, status='pending' WHERE id=?",
+                       (iso(plan[kind]["due"]), plan[kind]["offset_min"], old["id"]))
+        else:
+            db.execute("DELETE FROM reminders WHERE id=?", (old["id"],))
+    for kind, r in plan.items():
+        if kind not in existing:
+            db.execute(
+                "INSERT INTO reminders(trip_id, kind, title, body, due, offset_min, auto, enabled) VALUES(?,?,?,?,?,?,1,1)",
+                (trip["id"], kind, kind.replace("_", " ").title(), "", iso(r["due"]), r["offset_min"]))
 
 
 def add_custom(trip_id: int, text: str, due_utc: datetime) -> int:

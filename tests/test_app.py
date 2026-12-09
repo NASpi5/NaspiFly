@@ -784,6 +784,23 @@ def test_disabled_reminder_kinds_stay_disabled_after_edit(client, mock):
     assert dep["due"].endswith("T04:50:00Z")
 
 
+def test_reminder_switch_works_after_the_trip_was_edited(client, mock):
+    older = client.post("/api/trips", json={"kind": "uk_rail", "date": future_day(4), "dep": "LST", "arr": "SSD",
+                                            "dep_time": "04:40"}).json()
+    _flight(client, future_day(9), "AZ201", "LCY", "LIN", "10:05", "12:55")  # its reminders take the next ids
+    nb = next(x for x in older["reminders"] if x["kind"] == "night_before")
+    cl = older["checklist"]
+    cl[0]["done"] = True
+    client.put(f"/api/trips/{older['id']}", json={"checklist": cl})  # the page keeps the reminder ids it has
+    assert client.put(f"/api/reminders/{nb['id']}", json={"enabled": False}).status_code == 200
+    after = client.get(f"/api/trips/{older['id']}").json()["reminders"]
+    assert [(r["id"], r["enabled"]) for r in after if r["kind"] == "night_before"] == [(nb["id"], 0)]
+    # A reminder that is not there is an error, so the switch on the page goes back.
+    assert client.put("/api/reminders/99999", json={"enabled": False}).status_code == 404
+    assert client.delete(f"/api/reminders/{nb['id']}").status_code == 404  # automatic ones can't be deleted
+    assert client.delete("/api/reminders/99999").status_code == 404
+
+
 def test_afternoon_departure_gets_morning_reminder():
     trip = {"kind": "flight", "sched_dep": "2026-12-03T17:30:00Z", "dep_tz": "Europe/London", "options": {}}
     plan = reminders.plan_auto(trip, db.DEFAULT_SETTINGS)

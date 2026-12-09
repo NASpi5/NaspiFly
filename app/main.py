@@ -642,13 +642,15 @@ class ReminderPatch(BaseModel):
 
 @app.put("/api/reminders/{rid}")
 def toggle_reminder(rid: int, body: ReminderPatch):
-    db.execute("UPDATE reminders SET enabled=? WHERE id=?", (int(body.enabled), rid))
+    if not db.execute("UPDATE reminders SET enabled=? WHERE id=?", (int(body.enabled), rid)):
+        raise HTTPException(404, "Reminder not found")
     return {"ok": True}
 
 
 @app.delete("/api/reminders/{rid}")
 def delete_reminder(rid: int):
-    db.execute("DELETE FROM reminders WHERE id=? AND auto=0", (rid,))
+    if not db.execute("DELETE FROM reminders WHERE id=? AND auto=0", (rid,)):
+        raise HTTPException(404, "Reminder not found")
     return {"ok": True}
 
 
