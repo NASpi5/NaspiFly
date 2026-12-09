@@ -559,13 +559,13 @@ function formFlight() {
     const day = $("#f-date").value, num = $("#f-num").value.trim();
     const body = { kind: "flight", date: day, number: num, ...collectExtras() };
     if (chosen && !manual) body.candidate = chosen;
-    const imp = state.add.imported;
-    if (imp && hint) imp.saved.push(legKey(hint));
     else {
       Object.assign(body, { dep: $("#m-dep").dataset.code || $("#m-dep").value.trim().slice(0, 3),
         arr: $("#m-arr").dataset.code || $("#m-arr").value.trim().slice(0, 3), dep_time: $("#m-dt").value, arr_time: $("#m-at").value || null });
     }
-    return api("/trips", { method: "POST", body });
+    const trip = await api("/trips", { method: "POST", body });
+    if (state.add.imported && hint) state.add.imported.saved.push(legKey(hint));
+    return trip;
   });
 }
 
