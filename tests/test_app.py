@@ -1114,6 +1114,8 @@ def test_parse_booking_email():
     assert it["booking_ref"] == "K7QX2P" and it["flights"][0]["number"] == "FR8346"
     assert it["flights"][0]["date"] == "2026-12-17"
     assert parse_booking_text("Hello, see you soon", today=date(2026, 12, 3))["flights"] == []
+    dotted = parse_booking_text("Flight FR8346 11.02.2027 STN - PSA 06.25 10.05", today=date(2026, 12, 3))["flights"][0]
+    assert (dotted["date"], dotted["dep_time"], dotted["arr_time"]) == ("2027-02-11", "06:25", "10:05")
 
 
 def test_boarding_pass_barcode_image(client):

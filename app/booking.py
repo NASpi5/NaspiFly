@@ -139,7 +139,7 @@ FLIGHT_TOKEN = re.compile(r"\b([A-Z]{3}|[A-Z]{2}|[A-Z]\d|\d[A-Z])\s?(\d{1,4})\b"
 FLIGHT_WORDS = re.compile(r"flight|volo|vuelo|\bvol\b|flug|vlucht|lot\b", re.I)
 AIRPORT_PAIR = re.compile(r"\b([A-Z]{3})\b\s*(?:→|->|–|-|—|to|>)\s*\b([A-Z]{3})\b")
 AIRPORT_PAREN = re.compile(r"\(([A-Z]{3})\)")
-TIME = re.compile(r"\b([01]?\d|2[0-3])[:.h]([0-5]\d)\b")
+TIME = re.compile(r"(?<![\d.])([01]?\d|2[0-3])[:.h]([0-5]\d)\b(?!\.\d)")  # 06:25, 6.25, 6h25; not part of 11.02.2027
 
 
 def _dates(text: str, today: date) -> list[tuple[int, date]]:
