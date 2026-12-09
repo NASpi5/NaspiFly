@@ -156,6 +156,11 @@ function serviceLabel(t) {
   return mins ? dur(mins) : "Train";
 }
 
+/* Answers can arrive after you have moved on. viewNo goes up on every navigation; ask stillHere() before
+   an await and call what it returns afterwards: false means the page now shows something else. */
+let viewNo = 0;
+function stillHere() { const mine = viewNo; return () => mine === viewNo; }
+
 function clearTimers() { state.timers.forEach(clearInterval); state.timers = []; }
 
 /* ---------------------------------------------------------------- chrome */
@@ -318,8 +323,10 @@ async function viewTrips() {
     + `<button class="fab" id="fab">${ic("add")} Add trip</button>`;
   bindBar();
   $("#fab").addEventListener("click", () => { location.hash = "#/add"; });
+  const here = stillHere();
   let trips;
-  try { trips = (await api("/trips")).trips; } catch (e) { $("main").innerHTML = errorCard(e); return; }
+  try { trips = (await api("/trips")).trips; } catch (e) { if (here()) $("main").innerHTML = errorCard(e); return; }
+  if (!here()) return;
   const groups = groupTrips(trips);
   const up = groups.filter((g) => !g.past).sort((a, b) => new Date(a.next.sched_dep) - new Date(b.next.sched_dep));
   const past = groups.filter((g) => g.past).reverse();
@@ -689,8 +696,10 @@ async function viewTrip(id) {
     d.scrollIntoView({ behavior: "smooth", block: "start" });
     setTimeout(() => { const f = $("#d-num") || $("#d-date"); if (f) f.focus({ preventScroll: true }); }, 450);
   });
+  const here = stillHere(), shown = (fn) => (x) => { if (here()) fn(x); };
   let t;
-  try { t = await api(`/trips/${id}`); } catch (e) { $(".sheet-in").innerHTML = errorCard(e); return; }
+  try { t = await api(`/trips/${id}`); } catch (e) { if (here()) $(".sheet-in").innerHTML = errorCard(e); return; }
+  if (!here()) return;
   document.title = `${destTitle(t)} | Puntuale`;
   $("#tb-title").textContent = destTitle(t);
   const onScroll = () => {
@@ -718,10 +727,10 @@ async function viewTrip(id) {
   const load = (refresh) => {
     const r = refresh ? "?refresh=1" : "";
     return Promise.all([
-      api(`/trips/${id}/stats${r}`).then(renderPunct).catch((e) => { $("#c-punct").innerHTML = `<h2>How punctual it is</h2><div class="panel"><p class="err">${esc(e.message)}</p></div>`; }),
-      api(`/trips/${id}/routes${r}`).then((d) => renderRoutes(d, t)).catch((e) => { $("#c-routes").innerHTML = fold(onwardTitle(t), "Couldn't load routes", `<div class="panel"><p class="err">${esc(e.message)}</p></div>`); }),
+      api(`/trips/${id}/stats${r}`).then(shown(renderPunct)).catch(shown((e) => { $("#c-punct").innerHTML = `<h2>How punctual it is</h2><div class="panel"><p class="err">${esc(e.message)}</p></div>`; })),
+      api(`/trips/${id}/routes${r}`).then(shown((d) => renderRoutes(d, t))).catch(shown((e) => { $("#c-routes").innerHTML = fold(onwardTitle(t), "Couldn't load routes", `<div class="panel"><p class="err">${esc(e.message)}</p></div>`); })),
       // opening a trip offline is normal and the status box says when it was last updated; a refresh you asked for reports its failure
-      t.state !== "past" && api(`/trips/${id}/live${r}`).then((d) => renderLive(d, t)).catch((e) => { if (refresh) toast(`Live status not refreshed: ${e.message}`); }),
+      t.state !== "past" && api(`/trips/${id}/live${r}`).then(shown((d) => renderLive(d, t))).catch(shown((e) => { if (refresh) toast(`Live status not refreshed: ${e.message}`); })),
     ]);
   };
   load(false);
@@ -731,7 +740,7 @@ async function viewTrip(id) {
     await load(true);
     b.disabled = false; b.classList.remove("spin");
   });
-  if (t.state === "live") state.timers.push(setInterval(() => api(`/trips/${id}/live`).then((d) => renderLive(d, t)).catch(() => {}), 60000));
+  if (t.state === "live") state.timers.push(setInterval(() => api(`/trips/${id}/live`).then(shown((d) => renderLive(d, t))).catch(() => {}), 60000));
 }
 
 /* A section that stays shut until tapped, with a one-line summary so it's useful closed. */
@@ -776,7 +785,7 @@ function bindIssues(t) {
         if (a.method === "DELETE") { await api(`/trips/${a.trip_id}`, { method: "DELETE" }); await forgetCached(a.trip_id); }
         else await api(`/trips/${a.trip_id}`, { method: "PUT", body: a.body });
         toast(a.method === "DELETE" ? "Deleted" : "Moved");
-        if (a.method === "DELETE" && a.trip_id === t.id) location.hash = "#/"; else viewTrip(t.id);
+        if (a.method === "DELETE" && a.trip_id === t.id) location.hash = "#/"; else route();
       } catch (e) { toast(e.message); b.disabled = false; }
     });
   });
@@ -862,8 +871,10 @@ function renderLive(d, t) {
 
 /* The flight on a map, drawn by the Pi: coastlines, the route, the plane. */
 async function loadMap(t) {
+  const here = stillHere();
   let m;
   try { m = await api(`/trips/${t.id}/map`); } catch (e) { return; }
+  if (!here()) return;
   const box = $("#c-map");
   if (!box || !m.map) { if (box) box.remove(); return; }
   const g = m.map, [fx, fy] = g.from, [tx, ty] = g.to;
@@ -1091,8 +1102,10 @@ function renderReminders(t) {
     } catch (e) { toast(e.message); cb.checked = !cb.checked; }
   }));
   $$("[data-del-rem]", el).forEach((b) => b.addEventListener("click", async () => {
+    const here = stillHere();
     try { await api(`/reminders/${b.dataset.delRem}`, { method: "DELETE" }); } catch (e) { toast(e.message); return; }
-    t.reminders = t.reminders.filter((r) => String(r.id) !== b.dataset.delRem); renderReminders(t);
+    t.reminders = t.reminders.filter((r) => String(r.id) !== b.dataset.delRem);
+    if (here()) renderReminders(t);
   }));
   $("#r-add").addEventListener("click", async () => {
     const text = $("#r-text").value.trim();
@@ -1101,8 +1114,10 @@ function renderReminders(t) {
     const body = { text };
     if (when === "custom") { if (!$("#r-at").value) { toast("Pick a time."); return; } body.due_local = $("#r-at").value.slice(0, 16); }
     else body.offset_min = +when;
-    try { const nt = await api(`/trips/${t.id}/reminders`, { method: "POST", body }); t.reminders = nt.reminders; renderReminders(t); toast("Reminder added"); }
-    catch (e) { toast(e.message); }
+    const here = stillHere();
+    try { const nt = await api(`/trips/${t.id}/reminders`, { method: "POST", body }); t.reminders = nt.reminders; toast("Reminder added"); }
+    catch (e) { toast(e.message); return; }
+    if (here()) renderReminders(t);
   });
 }
 
@@ -1114,8 +1129,10 @@ function renderChecklist(t) {
     <div class="row" style="grid-template-columns:1fr auto;align-items:end"><input class="in" id="c-new" placeholder="Add item" maxlength="60"><button class="btn tonal" id="c-add">${ic("add")}</button></div>
     <p class="note">Unpacked items go into the night-before and time-to-leave pushes.</p></div>`);
   const save = async () => {
-    try { const nt = await api(`/trips/${t.id}`, { method: "PUT", body: { checklist: t.checklist } }); t.checklist = nt.checklist; renderChecklist(t); }
-    catch (e) { toast(e.message); }
+    const here = stillHere();
+    try { const nt = await api(`/trips/${t.id}`, { method: "PUT", body: { checklist: t.checklist } }); t.checklist = nt.checklist; }
+    catch (e) { toast(e.message); return; }
+    if (here()) renderChecklist(t);
   };
   $$("[data-ci]", el).forEach((b) => b.addEventListener("click", () => { const it = t.checklist[+b.dataset.ci]; it.done = !it.done; save(); }));
   $$("[data-cd]", el).forEach((b) => b.addEventListener("click", () => { t.checklist.splice(+b.dataset.cd, 1); save(); }));
@@ -1159,7 +1176,7 @@ function renderDetails(t) {
     if ($("#d-date").value !== lp.date) body.date = $("#d-date").value;
     if ($("#d-dt").value && $("#d-dt").value !== lp.time) body.dep_time = $("#d-dt").value;
     if ($("#d-at").value && $("#d-at").value !== la) body.arr_time = $("#d-at").value;
-    try { await api(`/trips/${t.id}`, { method: "PUT", body }); toast("Changes saved"); viewTrip(t.id); } catch (e) { toast(e.message); }
+    try { await api(`/trips/${t.id}`, { method: "PUT", body }); toast("Changes saved"); route(); } catch (e) { toast(e.message); }
   });
   let armed = false;
   $("#d-del").addEventListener("click", async (e) => {
@@ -1180,10 +1197,12 @@ async function viewSettings() {
   clearTimers();
   app.innerHTML = bar("Settings", true) + `<main id="set"><div class="sk"></div><div class="sk"></div></main>`;
   bindBar();
+  const here = stillHere();
   try {
     const [s, c] = await Promise.all([api("/settings"), api("/config")]);
     state.settings = s.settings; state.places = s.places; state.config = c;
-  } catch (e) { $("#set").innerHTML = errorCard(e); return; }
+  } catch (e) { if (here()) $("#set").innerHTML = errorCard(e); return; }
+  if (!here()) return;
   const s = state.settings, c = state.config, P = c.providers;
   const prov = (key, name, extra) => `<div class="provider"><span class="dot ${P[key].configured ? "on" : ""}"></span><div class="grow">
     <div class="t1">${esc(name)}</div><div class="t2 small muted">${P[key].configured ? esc(extra || "Connected") : "Not configured"}</div></div></div>`;
@@ -1315,6 +1334,7 @@ async function viewSettings() {
 
 /* ---------------------------------------------------------------- router & boot */
 function route() {
+  viewNo++;
   clearTimers();
   if (state.onScroll) { window.removeEventListener("scroll", state.onScroll); state.onScroll = null; }
   document.body.classList.remove("scrolled");
