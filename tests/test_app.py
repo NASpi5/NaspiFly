@@ -693,7 +693,7 @@ def test_leave_by_prefers_the_obvious_route(client, mock, monkeypatch):
     day = future_day(14)
     trip = db.get_trip(_flight(client, day, "AZ201", "LCY", "LIN", "10:05", "12:55"))
 
-    def opt(start, end, mins, lines, walks=(14, 3), bus=()):
+    def opt(start, end, mins, lines, walks=(12, 3), bus=()):
         legs = [{"mode": "walk", "line": "", "minutes": walks[0]}]
         legs += [{"mode": "bus" if x in bus else "subway", "line": x, "minutes": 10} for x in lines]
         legs += [{"mode": "walk", "line": "", "minutes": w} for w in walks[1:]]
@@ -701,11 +701,11 @@ def test_leave_by_prefers_the_obvious_route(client, mock, monkeypatch):
                 "transfers": len(lines) - 1}
 
     # The shape of TfL's answer for such a journey: its quickest three, then rail only.
-    options = [opt("07:02", "07:51", 49, ["Windrush", "Elizabeth line", "474"], (14, 4), bus=("474",)),
-               opt("07:11", "07:59", 48, ["Windrush", "Elizabeth line", "DLR"], (14, 7, 3)),
-               opt("07:11", "08:04", 53, ["21", "Central", "DLR"], (6, 7, 3), bus=("21",)),
-               opt("07:01", "07:49", 48, ["Northern", "DLR"]),
-               opt("07:10", "07:59", 49, ["Northern", "DLR"])]
+    options = [opt("07:02", "07:51", 49, ["Mildmay", "Jubilee", "300"], (12, 4), bus=("300",)),
+               opt("07:11", "07:59", 48, ["Mildmay", "Jubilee", "DLR"], (12, 6, 3)),
+               opt("07:11", "08:04", 53, ["200", "Victoria", "DLR"], (5, 6, 3), bus=("200",)),
+               opt("07:01", "07:49", 48, ["District", "DLR"]),
+               opt("07:10", "07:59", 49, ["District", "DLR"])]
 
     async def fake_route(src, dst, when, refresh=False, arrive_by=False):
         return {"provider": "tfl", "options": options, "error": None}
@@ -715,13 +715,13 @@ def test_leave_by_prefers_the_obvious_route(client, mock, monkeypatch):
     monkeypatch.setattr(routing, "route", fake_route)
     monkeypatch.setattr(routing, "airport_access", access)
     best = asyncio.run(routing.getting_there(trip, 120))["best"]
-    assert routing.signature(best) == ("Northern", "DLR") and best["start"] == london(day, "07:10")
-    assert [routing.signature(o) for o in routing.rank(options)][0] == ("Northern", "DLR")
+    assert routing.signature(best) == ("District", "DLR") and best["start"] == london(day, "07:10")
+    assert [routing.signature(o) for o in routing.rank(options)][0] == ("District", "DLR")
     # The refresh button works the time to leave out again (a stored one may predate a better route).
-    db.merge_options(trip["id"], {"leave": {"at": f"{day}T07:11:00Z", "legs": [{"mode": "rail", "line": "Windrush"}]}})
+    db.merge_options(trip["id"], {"leave": {"at": f"{day}T07:11:00Z", "legs": [{"mode": "rail", "line": "Mildmay"}]}})
     client.get(f"/api/trips/{trip['id']}/routes?refresh=1")
     leave = db.get_trip(trip["id"])["options"]["leave"]
-    assert [x["line"] for x in leave["legs"]] == ["Northern", "DLR"] and leave["at"] == london(day, "07:10")
+    assert [x["line"] for x in leave["legs"]] == ["District", "DLR"] and leave["at"] == london(day, "07:10")
 
 
 def test_tfl_asks_for_rail_options_too(client, mock):
@@ -1121,19 +1121,19 @@ def test_transitous_drops_itineraries_with_flights():
 
 
 def test_flight_stats_without_flight_number_skip_lookups(client, mock):
-    trip = {"kind": "flight", "code": "K7XQ2D", "dep_code": "LCY", "arr_code": "BRI",
-            "sched_dep": "2026-12-17T13:50:00+00:00", "sched_arr": "2026-12-17T19:40:00+00:00"}
+    trip = {"kind": "flight", "code": "K7XQ2D", "dep_code": "LCY", "arr_code": "FLR",
+            "sched_dep": "2027-02-11T13:50:00+00:00", "sched_arr": "2027-02-11T16:10:00+00:00"}
     out = asyncio.run(stats.trip_stats(trip))
     assert out["errors"] == [] and "K7XQ2D" in out["notes"][0]
 
 
 BA_EMAIL = """Your booking is confirmed
 Booking reference: K7XQ2D
-Outbound  Thursday 17 December 2026
-BA2558  London City (LCY) 13:50  ->  Bari (BRI) 17:40
-Return  Sunday 3 January 2027
-BA2559  Bari (BRI) 18:30 -> London City (LCY) 20:25
-Total £212.40. Postcode SW1A 1AA."""
+Outbound  Thursday 11 February 2027
+BA2558  London City (LCY) 13:50  ->  Florence (FLR) 17:10
+Return  Sunday 21 February 2027
+BA2559  Florence (FLR) 18:30 -> London City (LCY) 19:55
+Total £100.00. Postcode SW1A 1AA."""
 
 
 def test_parse_booking_email():
@@ -1142,11 +1142,11 @@ def test_parse_booking_email():
     r = parse_booking_text(BA_EMAIL, today=date(2026, 12, 3))
     assert r["booking_ref"] == "K7XQ2D"
     assert [(f["number"], f["date"], f["dep"], f["arr"], f["dep_time"]) for f in r["flights"]] == [
-        ("BA2558", "2026-12-17", "LCY", "BRI", "13:50"), ("BA2559", "2027-01-03", "BRI", "LCY", "18:30")]
-    it = parse_booking_text("Codice di prenotazione: K7QX2P\nVolo FR 8346 - gio, 17 dic 2026\n"
-                            "Partenza 06:25 Londra Stansted (STN) - Arrivo 10:05 Bari (BRI)", today=date(2026, 12, 3))
+        ("BA2558", "2027-02-11", "LCY", "FLR", "13:50"), ("BA2559", "2027-02-21", "FLR", "LCY", "18:30")]
+    it = parse_booking_text("Codice di prenotazione: K7QX2P\nVolo FR 8346 - gio, 11 feb 2027\n"
+                            "Partenza 06:25 Londra Stansted (STN) - Arrivo 10:05 Pisa (PSA)", today=date(2026, 12, 3))
     assert it["booking_ref"] == "K7QX2P" and it["flights"][0]["number"] == "FR8346"
-    assert it["flights"][0]["date"] == "2026-12-17"
+    assert it["flights"][0]["date"] == "2027-02-11"
     assert parse_booking_text("Hello, see you soon", today=date(2026, 12, 3))["flights"] == []
     dotted = parse_booking_text("Flight FR8346 11.02.2027 STN - PSA 06.25 10.05", today=date(2026, 12, 3))["flights"][0]
     assert (dotted["date"], dotted["dep_time"], dotted["arr_time"]) == ("2027-02-11", "06:25", "10:05")
@@ -1198,7 +1198,7 @@ def test_stale_leave_is_worked_out_again(client, mock, monkeypatch):
     client.post("/api/places", json={"name": "Home", "lat": 51.508, "lon": -0.128, "is_home": True})
     day = future_day(14)
     tid = _flight(client, day, "AZ201", "LCY", "LIN", "10:05", "12:55")
-    db.merge_options(tid, {"leave": {"at": f"{day}T07:11:00Z", "legs": [{"mode": "rail", "line": "Windrush"}],
+    db.merge_options(tid, {"leave": {"at": f"{day}T07:11:00Z", "legs": [{"mode": "rail", "line": "Mildmay"}],
                                      "for_date": day, "computed_at": iso(now_utc())}})
     assert reminders.leave_stale(db.get_trip(tid))
     calls = []
@@ -1215,12 +1215,12 @@ def test_stale_leave_is_worked_out_again(client, mock, monkeypatch):
 
 
 def test_rank_counts_the_wait_at_that_time_of_day():
-    when = datetime(2026, 12, 17, 23, 30, tzinfo=UTC)
-    train = {"start": "2026-12-18T05:30:00Z", "end": "2026-12-18T05:50:00Z", "minutes": 20,
+    when = datetime(2027, 2, 11, 23, 30, tzinfo=UTC)
+    train = {"start": "2027-02-12T05:30:00Z", "end": "2027-02-12T05:50:00Z", "minutes": 20,
              "legs": [{"mode": "rail", "line": "R2"}]}
-    night_bus = {"start": "2026-12-17T23:45:00Z", "end": "2026-12-18T00:35:00Z", "minutes": 50,
+    night_bus = {"start": "2027-02-11T23:45:00Z", "end": "2027-02-12T00:35:00Z", "minutes": 50,
                  "legs": [{"mode": "bus", "line": "N16"}]}
-    gone = {"start": "2026-12-17T23:00:00Z", "end": "2026-12-17T23:20:00Z", "minutes": 20,
+    gone = {"start": "2027-02-11T23:00:00Z", "end": "2027-02-11T23:20:00Z", "minutes": 20,
             "legs": [{"mode": "rail", "line": "R3"}]}
     ranked = routing.rank([train, night_bus, gone], when)
     assert [routing.signature(o) for o in ranked] == [("N16",), ("R2",)]
