@@ -2019,14 +2019,16 @@ async function viewSettings() {
       <p class="note">Keys live in the .env file on the Pi, never in the app.</p></div>
 
     <div class="card"><h2>Your data</h2>
-      <p class="muted" style="margin-top:0">Everything is stored in one SQLite file on your server. Providers see flight and train numbers, station names and codes, rounded coordinates, and what you type into place and Italian station search.
-      Destination photos are fetched by your Pi from Wikimedia Commons using only the place name, and kept on the Pi.</p>
+      <p class="muted" style="margin-top:0">Everything is stored in one SQLite file on your server, the archive of past trips too. Providers see flight and train numbers, station names and codes, rounded coordinates, and what you type into place and Italian station search.
+      The free plane-position feeds (adsb.lol, adsb.fi) see only your plane's registration, and aviationweather.gov only airport codes. Maps are drawn on your phone, so no map service sees where you look.
+      Destination photos are fetched by your Pi from Wikimedia Commons using only the place name, and kept on the Pi. Kit is asked on the Pi itself, for its bags only, never its lockers or PINs.</p>
       <div class="actions"><button class="btn tonal" id="e-export">Export JSON</button><button class="btn danger" id="e-wipe">Delete everything</button></div></div>
 
     <div class="card"><h2>About</h2>
       <p class="small muted" style="margin-top:0">Puntuale ${esc(c.version)} · MIT licence. Rail data: National Rail Enquiries (Darwin/HSP, OGL). Journey planning powered by TfL Open Data and
       <a href="https://transitous.org/sources/" target="_blank" rel="noopener noreferrer">Transitous</a> (© OpenStreetMap contributors). Airports: mwgg/Airports (MIT). GB stations: davwheat/uk-railway-stations (ODbL).
-      Flight data: FlightAware, AeroDataBox. Italian trains: RFI station boards, timetables via Transitous. Destination photos: Wikimedia Commons contributors, credited on each trip.
+      Flight data: FlightAware, AeroDataBox. Plane positions: <a href="https://adsb.lol/" target="_blank" rel="noopener noreferrer">adsb.lol</a> (ODbL) and <a href="https://adsb.fi/" target="_blank" rel="noopener noreferrer">adsb.fi</a>. Airport weather: aviationweather.gov (NOAA).
+      Italian trains: RFI station boards, timetables via Transitous. Destination photos: Wikimedia Commons contributors, credited on each trip. Maps: Natural Earth (public domain).
       Typeface: Barlow by Jeremy Tribby (SIL Open Font License).</p>
       ${window.PuntualeApp ? `<div class="actions"><button class="btn tonal" id="a-server">Change server address</button></div>` : ""}</div>`;
 

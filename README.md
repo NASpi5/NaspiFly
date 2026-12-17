@@ -4,6 +4,8 @@ A private trip companion that runs on your own server and installs on your phone
 
 - **How often is it late?** Real delay history for the flight or train you're about to take:
   share on time, typical delay, how often it's 30+ min late or cancelled, and the last runs as a bar chart.
+  With enough runs it also says why: whether delays start at the gate or build up on the way, the worst
+  weekday, recent cancellations.
 - **Reminders** pushed through your own ntfy: pack list and passport the night before (same morning for
   afternoon departures), online check-in, time to leave (worked out from your home with live journey
   planning), "train in 20 min" with the platform, plus your own ("don't forget your passport", 1 day before…).
@@ -14,16 +16,39 @@ A private trip companion that runs on your own server and installs on your phone
 - **One booking, several legs**: trips with the same booking reference show together, a connection shows as
   a connection (no routes into a city you only change planes in), and the app flags a leg saved on the wrong
   day or a booking reference typed as a flight number, with a one-tap fix.
-- **Private by design**: everything (trips, booking refs, places, history) lives in one SQLite file on your
-  server. No accounts, analytics, CDNs or third-party scripts. Providers see flight and train numbers,
-  station names and codes, and coordinates (your own places are rounded to ~100 m first). What you type into
-  place and Italian station search goes to Transitous and postcodes.io, and destination names go to Wikimedia for the photos.
+- **Your plane before take-off, and why it's late**: the live map shows the plane flying in to collect you,
+  when it lands and what that means for your departure once it has been turned round. Under the status, the
+  likely reasons in plain words: the late incoming plane, fog, storms, snow or strong wind at either airport,
+  or what the airline or rail operator says.
+- **Maps that work offline**: drawn on your phone from land and country borders the app keeps, with no map
+  tiles: drag, pinch, double-tap, full screen, tap a plane or an airport. In the air with no signal, the map
+  and the progress panel keep going from the last times known.
+- **Plane Wi-Fi mode**: one tap on the live card and the trip updates every 5 minutes in a few hundred bytes
+  (nothing at all when nothing has changed), for slow or paid Wi-Fi on board.
+- **Archive and a map of past trips**: every trip you take is kept with its real times and delays, from two
+  hours after it arrives, and stays when you delete the trip. A map of every route you've taken, totals
+  (flights, km, airports, countries), and older flights added by hand.
+- **Your year in travel**: in December and January, the year as full-screen stories: how far you went (laps
+  of the Earth, the way to the Moon), hours in the air, countries, top route and airline, punctuality,
+  records, your travel type, and a summary picture to share. Any year in the archive, any time.
+- **Kit link** (optional): if you run Kit, the packing app, on the same machine, its bags show on each trip's
+  packing list. Ticks are saved in Kit, and what's still unpacked goes into the night-before and
+  time-to-leave pushes.
+- **Private by design**: everything (trips, the archive of past trips, booking refs, places, history) lives
+  in one SQLite file on your server. No accounts, analytics, CDNs, map tiles or third-party scripts. Providers
+  see flight and train numbers, station names and codes, and coordinates (your own places are rounded to
+  ~100 m first). What you type into place and Italian station search goes to Transitous and postcodes.io,
+  and destination names go to Wikimedia for the photos. The free plane-position feeds (adsb.lol, adsb.fi)
+  see only the plane's registration, and aviationweather.gov only the two airport codes. Kit is asked on the
+  same machine, and only its bags and what's in them are taken, never its lockers or PINs.
 
 ## Data sources
 
 | What | Source | Cost | Key |
 |---|---|---|---|
-| Flight history (last ~10 days of real times), live status, and the plane's position on the live map | [FlightAware AeroAPI](https://www.flightaware.com/aeroapi/portal) Personal tier | First $5/month free; a position costs $0.01 and is fetched at most every 3 minutes, only while the flight is in the air and its page is open; app caps itself at `FLIGHTAWARE_BUDGET_USD` | `FLIGHTAWARE_API_KEY` |
+| Flight history (last ~10 days of real times), live status, the flight bringing your plane in, and the plane's position on the live map when the free feeds below can't see it | [FlightAware AeroAPI](https://www.flightaware.com/aeroapi/portal) Personal tier | First $5/month free; the incoming flight is one more $0.005 look per update, from 6 hours before you leave until it lands; a position costs $0.01 and is fetched at most every 3 minutes per flight, only while the plane is in the air, its page is open and ADS-B can't see it; app caps itself at `FLIGHTAWARE_BUDGET_USD` | `FLIGHTAWARE_API_KEY` |
+| Where your plane is, in the air and before take-off (while it flies in to collect you) | Community ADS-B receivers: [adsb.lol](https://adsb.lol/), then [adsb.fi](https://adsb.fi/) | Free, no key; asked by the plane's registration only. adsb.lol data is under the ODbL; adsb.fi's open data is for personal, non-commercial use | `ADSB_POSITIONS` |
+| Airport weather (METAR): fog, storms, snow and wind named as likely reasons for a delay | [aviationweather.gov](https://aviationweather.gov/data/api/) | Free, no key; asked by airport code only, for your flight's two airports on travel day | `AIRPORT_WEATHER` |
 | Flight long-run delay stats (median, percentiles), flight lookup by number + date | [AeroDataBox](https://aerodatabox.com/) via RapidAPI or API.Market | Free Basic plan: 400 units/month; app caps itself at `AERODATABOX_MAX_UNITS_PER_MONTH` | `AERODATABOX_API_KEY` |
 | UK rail history (up to a year per service) | National Rail HSP on the [Rail Data Marketplace](https://raildata.org.uk/) | Free | `HSP_API_KEY` |
 | UK rail live departures and platforms | Darwin Live Departure Board on the Rail Data Marketplace | Free | `LDB_API_KEY` |
@@ -33,6 +58,7 @@ A private trip companion that runs on your own server and installs on your phone
 | Journeys elsewhere, address search | [Transitous](https://transitous.org/api/) | Free for open-source, non-commercial apps | `TRANSITOUS_CONTACT` |
 | UK postcode lookup | postcodes.io | Free, no key | – |
 | Destination photos on the trip cards | [Wikimedia Commons](https://commons.wikimedia.org/) (via Wikipedia and Wikidata), fetched and kept by the server | Free, no key; each photo is credited on its trip | `DESTINATION_PHOTOS` |
+| Bags to pack (optional) | Kit, the packing app, on the same machine | Free, asked on loopback only | `KIT_URL` |
 
 Every source is optional: the app shows what it has and says what's missing.
 
@@ -57,6 +83,8 @@ Notes on the data:
 - FlightAware's Personal tier only reaches ~10 days back; Puntuale keeps every finished flight it sees,
   so history for routes you fly grows over time.
 - AeroDataBox's on-time share is estimated from its delay percentiles (marked "about").
+- A plane parked at the gate, or out over the sea, reaches no ADS-B receiver. In the air the map then uses
+  FlightAware's position, or works it out from the take-off and landing times (and says so).
 
 ## Deploy (Raspberry Pi / any Docker host)
 
@@ -85,6 +113,19 @@ access by default, give the token's user write access and your phone's user read
 
 **Updating**: `git pull && docker compose up -d --build` (or replace the files). Your data stays in
 `./data` and your settings in `.env`; back them up with the rest of the folder.
+
+## Kit, your packing app (optional)
+
+If Kit runs on the same machine, set `KIT_URL=http://127.0.0.1:8330` in `.env` and restart. Each trip's packing
+list then starts with Kit's luggage: choose which bags the trip takes (until you do, every bag with something in
+it) and tick things off; the ticks are saved in Kit. Unpacked Kit items go into the night-before and
+time-to-leave pushes, the passport line included. Settings shows whether Kit is answering.
+
+- Kit only answers on loopback. Puntuale runs with host networking, so `127.0.0.1` reaches it.
+- Kit and Puntuale both default to port 8330: give Puntuale another `PORT` (and point Tailscale Serve at it).
+- Only Kit's luggage places are read: each bag's name and the names and counts of what's in it. Lockers, their
+  PINs and every other place are dropped as soon as Kit's answer arrives.
+- When Kit doesn't answer, the trip's own list still works and the pushes still go out, without Kit's items.
 
 ## Android app (optional)
 
@@ -143,6 +184,9 @@ GB stations: [davwheat/uk-railway-stations](https://github.com/davwheat/uk-railw
 derived `app/data/uk_stations.json` stays under the ODbL). Flight data: FlightAware, AeroDataBox.
 Icons adapted from Material Symbols (Apache 2.0). Typeface: [Barlow](https://github.com/jpt/barlow) by Jeremy Tribby
 (SIL Open Font License 1.1, see `static/fonts/`). Destination photos: Wikimedia Commons contributors, under the licence
-shown with each photo; they are downloaded at run time and never stored in this repository. Map coastlines:
-[Natural Earth](https://www.naturalearthdata.com/) 1:50m land (public domain) via [world-atlas](https://github.com/topojson/world-atlas)
-(ISC), simplified by `tools/make_land.py`.
+shown with each photo; they are downloaded at run time and never stored in this repository. Maps: land and
+country borders from [Natural Earth](https://www.naturalearthdata.com/) 1:50m (public domain) via
+[world-atlas](https://github.com/topojson/world-atlas) (ISC), simplified by `tools/make_geo.py` into
+`static/geo/world.json` (the maps on your phone) and by `tools/make_land.py` into `app/data/land.json` (the live map's
+coastlines); each script says at the top how to run it. Plane positions: [adsb.lol](https://adsb.lol/) (ODbL) and
+[adsb.fi](https://adsb.fi/) community receivers. Airport weather: [aviationweather.gov](https://aviationweather.gov/) (NOAA).
