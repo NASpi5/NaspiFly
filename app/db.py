@@ -61,6 +61,24 @@ SCHEMA = [
     UPDATE trips SET options=json_remove(options, '$.leave')
     WHERE json_valid(options) AND json_type(options, '$.leave') IS NOT NULL AND json_extract(options, '$.leave.at') IS NULL;
     """,
+    # v3: the archive, every trip you've taken with what really happened; it outlives the trip it came from
+    """
+    CREATE TABLE IF NOT EXISTS archive (
+        id INTEGER PRIMARY KEY,
+        trip_id INTEGER UNIQUE REFERENCES trips(id) ON DELETE SET NULL,
+        kind TEXT NOT NULL, code TEXT, airline_icao TEXT, operator TEXT,
+        dep_code TEXT, dep_name TEXT, dep_city TEXT, dep_country TEXT, dep_lat REAL, dep_lon REAL, dep_tz TEXT,
+        arr_code TEXT, arr_name TEXT, arr_city TEXT, arr_country TEXT, arr_lat REAL, arr_lon REAL, arr_tz TEXT,
+        local_date TEXT NOT NULL, sched_dep TEXT, sched_arr TEXT, act_dep TEXT, act_arr TEXT,
+        dep_delay REAL, arr_delay REAL,
+        cancelled INTEGER NOT NULL DEFAULT 0, diverted INTEGER NOT NULL DEFAULT 0,
+        distance_km REAL, minutes INTEGER, aircraft_type TEXT, registration TEXT,
+        seat TEXT, booking_ref TEXT, gate TEXT,
+        source TEXT NOT NULL DEFAULT 'trip',      -- trip | manual
+        extra TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS archive_date ON archive(local_date);
+    """,
 ]
 
 DEFAULT_SETTINGS: dict[str, Any] = {

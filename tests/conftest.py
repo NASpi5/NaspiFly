@@ -430,6 +430,6 @@ def client(mock):
     from app import db
     from app.main import app
     with TestClient(app) as c:
-        for t in ("reminders", "live", "trips", "places", "observations", "cache", "settings", "usage"):
+        for t in ("reminders", "live", "archive", "trips", "places", "observations", "cache", "settings", "usage"):
             db.execute(f"DELETE FROM {t}")
         yield c

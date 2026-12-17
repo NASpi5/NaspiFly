@@ -17,7 +17,8 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import booking, config, db, explain, italy, itinerary, live, livemap, lookup, photos, refdata, reminders, routing, scheduler, stats, tickets
+from . import (archive, booking, config, db, explain, italy, itinerary, live, livemap, lookup, photos, refdata, reminders,
+               routing, scheduler, stats, tickets, wrapped)
 from .providers import adsb, aerodatabox, flightaware, hsp, ldb, metar, ntfy, rfi, transitous
 from .providers.http import ProviderError, aclose, json_body, request
 from .util import haversine_km, iso, local_span, now_utc, parse_dt, parse_hhmm, tz
@@ -749,15 +750,63 @@ async def notify_test():
     return {"ok": True, "topic": config.NTFY_TOPIC}
 
 
+# ---------------------------------------------------------------- archive and the year in travel
+
+@app.get("/api/archive")
+def archive_list(year: int | None = Query(default=None, ge=1900, le=2999)):
+    archive.archive_finished()
+    return {"trips": archive.list_rows(year), "years": archive.years()}
+
+
+class ArchiveIn(BaseModel):
+    date: str = Field(max_length=10)
+    dep: str = Field(max_length=8)
+    arr: str = Field(max_length=8)
+    number: str | None = Field(default=None, max_length=12)
+    dep_time: str | None = Field(default=None, max_length=5)
+    arr_time: str | None = Field(default=None, max_length=5)
+    seat: str | None = Field(default=None, max_length=20)
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+@app.post("/api/archive")
+def archive_add(body: ArchiveIn):
+    return archive.add_manual(body.model_dump())
+
+
+@app.delete("/api/archive/{aid}")
+def archive_delete(aid: int):
+    if not archive.delete(aid):
+        raise HTTPException(404, "Not in the archive")
+    return {"ok": True}
+
+
+@app.get("/api/archive/map")
+def archive_map(year: int | None = Query(default=None, ge=1900, le=2999), kind: Literal["flight", "all"] = "all"):
+    archive.archive_finished()
+    return archive.map_data(archive.list_rows(year), kind)
+
+
+@app.get("/api/wrapped/{year}")
+def wrapped_year(year: int):
+    if not 1900 <= year <= 2999:
+        raise HTTPException(404, "No such year")
+    archive.archive_finished()
+    rows = archive.list_rows(year)
+    return {**wrapped.build(year, rows, archive.list_rows(before=year)), "map": archive.map_data(rows, "all")}
+
+
 # ---------------------------------------------------------------- your data
 
 @app.get("/api/export")
 def export(download: bool = False):
+    archive.archive_finished()  # trips that are over are in it, as they are on the archive page
     data = {
         "exported_at": iso(now_utc()), "version": config.VERSION,
         "settings": db.get_settings(), "places": routing.places(), "trips": db.list_trips(),
         "reminders": db.rows("SELECT * FROM reminders"),
         "observations": db.rows("SELECT * FROM observations ORDER BY service_date DESC"),
+        "archive": archive.list_rows(),
     }
     if not download:
         return data
@@ -773,7 +822,7 @@ class Wipe(BaseModel):
 def wipe(body: Wipe):
     if body.confirm != "DELETE":
         raise ValueError('Type DELETE to confirm.')
-    for t in ("reminders", "live", "trips", "places", "observations", "cache", "settings", "usage"):
+    for t in ("reminders", "live", "archive", "trips", "places", "observations", "cache", "settings", "usage"):
         db.execute(f"DELETE FROM {t}")
     photos.wipe()  # they'd still say where you went
     return {"ok": True}

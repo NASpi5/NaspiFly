@@ -6,7 +6,7 @@ import asyncio
 import logging
 from datetime import timedelta
 
-from . import config, db, italy, itinerary, live, photos, refdata, reminders, stats
+from . import archive, config, db, italy, itinerary, live, photos, refdata, reminders, stats
 from .providers import flightaware, ntfy
 from .providers.http import ProviderError
 from .util import iso, now_utc, parse_dt, tz
@@ -140,6 +140,11 @@ async def maintenance(now=None) -> None:
     if local.hour == 4:
         cutoff = iso(now - timedelta(days=180))
         db.execute("DELETE FROM cache WHERE fetched_at<? AND key NOT LIKE ?", (cutoff, f"{photos.CACHE}:%"))
+    # 4) Trips that are over go into the archive; ones archived lately pick up what live data came in late.
+    try:
+        archive.archive_finished(now)
+    except Exception:  # noqa: BLE001 - the next hour tries again
+        log.exception("archiving finished trips failed")
 
 
 async def track_italian(now=None) -> int:
