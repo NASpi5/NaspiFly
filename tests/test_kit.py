@@ -28,7 +28,7 @@ def _due_now(tid, kind):
     return rid
 
 
-# ------------------------------------------------------------------ what Puntuale reads from Kit
+# ------------------------------------------------------------------ what NaspiFly reads from Kit
 
 def test_pieces_are_the_luggage_only_and_never_a_pin(client, mock):
     r = client.get("/api/kit")

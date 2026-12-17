@@ -1,4 +1,4 @@
-"""Puntuale: a private trip companion. FastAPI backend + static PWA, one container, data in SQLite."""
+"""NaspiFly: a private trip companion. FastAPI backend + static PWA, one container, data in SQLite."""
 from __future__ import annotations
 
 import asyncio
@@ -36,14 +36,14 @@ mimetypes.add_type("font/woff2", ".woff2")
 async def lifespan(app: FastAPI):
     db.connect()
     task = asyncio.create_task(scheduler.run_forever()) if config.SCHEDULER_ENABLED else None
-    log.info("Puntuale %s started", config.VERSION)
+    log.info("NaspiFly %s started", config.VERSION)
     yield
     if task:
         task.cancel()
     await aclose()
 
 
-app = FastAPI(title="Puntuale", version=config.VERSION, lifespan=lifespan, docs_url=None, redoc_url=None)
+app = FastAPI(title="NaspiFly", version=config.VERSION, lifespan=lifespan, docs_url=None, redoc_url=None)
 # Compressed answers: the map's land and borders shrink from 270 KB to under 100 KB, which matters on plane Wi-Fi.
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
@@ -788,7 +788,7 @@ def delete_reminder(rid: int):
 
 @app.post("/api/notify/test")
 async def notify_test():
-    await ntfy.send("Puntuale is connected 🛂", "Reminders and live alerts will arrive here.", ["white_check_mark"], 3,
+    await ntfy.send("NaspiFly is connected 🛂", "Reminders and live alerts will arrive here.", ["white_check_mark"], 3,
                     f"{config.CLICK_URL}/" if config.CLICK_URL else None)
     return {"ok": True, "topic": config.NTFY_TOPIC}
 

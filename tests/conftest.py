@@ -435,7 +435,7 @@ class Mock:
             return httpx.Response(200, json=self.tfl(request))
         if host == "api.transitous.org":
             # Transitous' policy: app name, version and a contact in the User-Agent.
-            assert request.headers["User-Agent"].startswith("Puntuale/") and os.environ["TRANSITOUS_CONTACT"] in request.headers["User-Agent"]
+            assert request.headers["User-Agent"].startswith("NaspiFly/") and os.environ["TRANSITOUS_CONTACT"] in request.headers["User-Agent"]
             if path.startswith("/api/v7/"):
                 return httpx.Response(404, text="not found")
             if path == "/api/v6/stoptimes":

@@ -1,4 +1,4 @@
-"""Why a flight or train is usually late, from the runs Puntuale has seen."""
+"""Why a flight or train is usually late, from the runs NaspiFly has seen."""
 from datetime import date, datetime, timedelta, timezone
 
 from app import db, stats

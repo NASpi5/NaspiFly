@@ -1,5 +1,5 @@
 "use strict";
-/* Puntuale maps: drawn on the phone from land and country borders it keeps offline (/geo/world.json, Natural
+/* NaspiFly maps: drawn on the phone from land and country borders it keeps offline (/geo/world.json, Natural
    Earth 1:50m), so a map opens and moves in the air with no signal. Drag to move, pinch or double-tap to zoom;
    tap an airport or a plane for what it is. No tiles, no third-party code. */
 const PMap = (() => {

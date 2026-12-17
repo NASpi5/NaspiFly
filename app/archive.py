@@ -1,5 +1,5 @@
 """The archive: every trip you've taken, with what really happened (times, delays, the plane), kept when the trip
-itself is deleted. Rows come from finished trips, or are typed in by hand for flights taken before Puntuale."""
+itself is deleted. Rows come from finished trips, or are typed in by hand for flights taken before NaspiFly."""
 from __future__ import annotations
 
 import json

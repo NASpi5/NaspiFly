@@ -1,5 +1,5 @@
 "use strict";
-/* Puntuale front end: vanilla JS, no build step, no third-party code. */
+/* NaspiFly front end: vanilla JS, no build step, no third-party code. */
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -335,7 +335,7 @@ function pastRow(g) {
 
 async function viewTrips() {
   app.innerHTML = `<header class="bar"><h1 class="brand"><img class="mark" src="/icons/favicon.svg" alt="" width="34" height="34">
-      <span>Puntuale<small>${esc(fDayLong(new Date().toISOString(), homeTz()))}</small></span></h1>${settingsBtn()}</header>`
+      <span>NaspiFly<small>${esc(fDayLong(new Date().toISOString(), homeTz()))}</small></span></h1>${settingsBtn()}</header>`
     + `<main><div class="sk tall"></div><div class="sk"></div></main>`
     + `<button class="fab" id="fab">${ic("add")} Add trip</button>`;
   bindBar();
@@ -350,10 +350,10 @@ async function viewTrips() {
   let html = "";
   if (!state.places.length) {
     html += `<a class="nudge" href="#/settings">${ic("home", "lg")}<span><b>Add your home</b>
-      <span>So Puntuale can tell you when to leave and how to get back.</span></span></a>`;
+      <span>So NaspiFly can tell you when to leave and how to get back.</span></span></a>`;
   }
   if (!trips.length) {
-    html += `<div class="empty">${ic("luggage")}<h2>No trips yet</h2><p>Add a flight or train and Puntuale will tell you how often it runs late,
+    html += `<div class="empty">${ic("luggage")}<h2>No trips yet</h2><p>Add a flight or train and NaspiFly will tell you how often it runs late,
       remind you to pack your passport and show the ways home when you land.</p>
       <button class="btn" id="first-trip">${ic("add")} Add your first trip</button></div>`;
   }
@@ -725,7 +725,7 @@ async function viewTrip(id) {
   let t;
   try { t = await api(`/trips/${id}`); } catch (e) { if (here()) $(".sheet-in").innerHTML = errorCard(e); return; }
   if (!here()) return;
-  document.title = `${destTitle(t)} | Puntuale`;
+  document.title = `${destTitle(t)} | NaspiFly`;
   $("#tb-title").textContent = destTitle(t);
   const onScroll = () => {
     const hero = $(".hero");
@@ -1309,7 +1309,7 @@ function renderLeave(d, t) {
       <li><b>${fTime(leave.at)}</b><span>Leave</span></li>
       ${leave.arrive ? `<li><b>${fTime(leave.arrive)}</b><span>${esc(where)}</span></li>` : ""}
       <li><b>${fTime(t.sched_dep, t.dep_tz)}</b><span>${t.kind === "flight" ? "Departs" : "Train leaves"}</span></li></ol>
-    ${leave.estimated ? `<div class="l-sub">Estimated: there's no timetable for that day yet. Puntuale checks again nearer the time.</div>` : ""}
+    ${leave.estimated ? `<div class="l-sub">Estimated: there's no timetable for that day yet. NaspiFly checks again nearer the time.</div>` : ""}
     ${maps}</div>`;
 }
 
@@ -1568,7 +1568,7 @@ function renderDetails(t) {
 }
 
 /* ---------------------------------------------------------------- archive: every trip taken, on a map
-   The Pi files a trip here two hours after it gets in, with what really happened; flights from before Puntuale
+   The Pi files a trip here two hours after it gets in, with what really happened; flights from before NaspiFly
    are typed in at the bottom. */
 const fNum = (x, digits = 0) => Number(x).toLocaleString("en-GB", { maximumFractionDigits: digits });
 const plural = (n, one, many = `${one}s`) => `${fNum(n)} ${n === 1 ? one : many}`;
@@ -1604,9 +1604,9 @@ function pastLayers(m) {
 }
 
 async function viewArchive() {
-  document.title = "Archive | Puntuale";
+  document.title = "Archive | NaspiFly";
   app.innerHTML = bar("Archive") + `<main id="arc"><div id="arc-top"><div class="sk tall"></div></div>
-    <details class="sec fold" id="arc-add">${fold("Add a past flight", "Flights from before Puntuale", addPastHtml())}</details>
+    <details class="sec fold" id="arc-add">${fold("Add a past flight", "Flights from before NaspiFly", addPastHtml())}</details>
     <div id="arc-list"></div></main>`;
   bindBar();
   bindAddPast();
@@ -1645,7 +1645,7 @@ function renderArchive(list, m, focusChip) {
   arc.shown = state.arcYear;
   if (!list.years.length) {
     top.innerHTML = `<div class="empty">${ic("map")}<h2>Nothing here yet</h2><p>Trips come here two hours after they get in,
-      with what really happened: the times, the delay, the plane. Flights from before Puntuale can be added by hand.</p></div>`;
+      with what really happened: the times, the delay, the plane. Flights from before NaspiFly can be added by hand.</p></div>`;
     box.innerHTML = "";
     $("#arc-add").open = true;
     return;
@@ -1830,7 +1830,7 @@ function wrappedSlides(w) {
   const trip = (r) => [r.code, r.route].filter(Boolean).join(" ");
 
   const kinds = [w.flights ? plural(w.flights, "flight") : "", w.trains ? plural(w.trains, "train") : ""].filter(Boolean);
-  add("Your year", kick("Puntuale") + big(String(w.year)) + head("Your year in travel")
+  add("Your year", kick("NaspiFly") + big(String(w.year)) + head("Your year in travel")
     + line(kinds.length > 1 ? `${plural(w.trips, "trip")}: ${kinds.join(" and ")}.` : `${kinds[0] || plural(w.trips, "trip")}.`)
     + (w.first ? line(w.last ? `First ${w.first.route} on ${shortDate(w.first.date)}, last ${w.last.route} on ${shortDate(w.last.date)}.`
       : `${w.first.route} on ${shortDate(w.first.date)}.`) : "")
@@ -1922,7 +1922,7 @@ function wrappedSlides(w) {
 }
 
 async function viewWrapped(year) {
-  document.title = `Your ${year} in travel | Puntuale`;
+  document.title = `Your ${year} in travel | NaspiFly`;
   document.body.classList.add("wr-open");
   app.innerHTML = `<div class="wr" data-tone="0" role="dialog" aria-modal="true" aria-label="Your ${year} in travel">
     <div class="wr-top"><div class="wr-prog" aria-hidden="true"></div><button type="button" class="wr-x" aria-label="Close">✕</button></div>
@@ -1985,7 +1985,7 @@ async function viewWrapped(year) {
   if (!here()) return;
   if (!w.ready) {
     stage.innerHTML = `<p class="wr-k">${year}</p><h1 class="wr-h">No trips in ${year}${year >= +todayIso().slice(0, 4) ? " yet" : ""}</h1>
-      <p class="wr-p">Trips come into the archive two hours after they get in. Flights from before Puntuale can be added there by hand.</p>
+      <p class="wr-p">Trips come into the archive two hours after they get in. Flights from before NaspiFly can be added there by hand.</p>
       <div class="wr-actions"><a class="btn" href="#/archive">Open the archive</a></div>`;
     return;
   }
@@ -2159,7 +2159,7 @@ async function viewSettings() {
       <div class="actions"><button class="btn tonal" id="e-export">Export JSON</button><button class="btn danger" id="e-wipe">Delete everything</button></div></div>
 
     <div class="card"><h2>About</h2>
-      <p class="small muted" style="margin-top:0">Puntuale ${esc(c.version)} · MIT licence. Rail data: National Rail Enquiries (Darwin/HSP, OGL). Journey planning powered by TfL Open Data and
+      <p class="small muted" style="margin-top:0">NaspiFly ${esc(c.version)} · MIT licence. Rail data: National Rail Enquiries (Darwin/HSP, OGL). Journey planning powered by TfL Open Data and
       <a href="https://transitous.org/sources/" target="_blank" rel="noopener noreferrer">Transitous</a> (© OpenStreetMap contributors). Airports: mwgg/Airports (MIT). GB stations: davwheat/uk-railway-stations (ODbL).
       Flight data: FlightAware, AeroDataBox. Plane positions: <a href="https://adsb.lol/" target="_blank" rel="noopener noreferrer">adsb.lol</a> (ODbL) and <a href="https://adsb.fi/" target="_blank" rel="noopener noreferrer">adsb.fi</a>. Airport weather: aviationweather.gov (NOAA).
       Italian trains: RFI station boards, timetables via Transitous. Destination photos: Wikimedia Commons contributors, credited on each trip. Maps: Natural Earth (public domain).
@@ -2239,7 +2239,7 @@ function route() {
   if (state.onScroll) { window.removeEventListener("scroll", state.onScroll); state.onScroll = null; }
   document.body.classList.remove("scrolled");
   window.scrollTo(0, 0);
-  document.title = "Puntuale";
+  document.title = "NaspiFly";
   const h = location.hash || "#/";
   state.prevHash = state.hash; state.hash = h;  // the year in travel closes back to the archive it was opened from
   const m = h.match(/^#\/trip\/(\d+)/);

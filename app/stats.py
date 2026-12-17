@@ -167,11 +167,11 @@ async def trip_stats(trip: dict, refresh: bool = False) -> dict:
         await _uk_rail_panels(trip, key, refresh, panels, errors, notes, today)
     else:
         obs = db.observations("it_rail", key, since_date=(today - timedelta(days=120)).isoformat())
-        p = panel_from_observations(obs, TRAIN_LIMIT, "Recorded by Puntuale", "rfi")
+        p = panel_from_observations(obs, TRAIN_LIMIT, "Recorded by NaspiFly", "rfi")
         if p:
             panels.append(p)
         started = (trip.get("created_at") or "")[:10]
-        notes.append("Italian railways publish no delay history, so Puntuale notes how late this train reaches "
+        notes.append("Italian railways publish no delay history, so NaspiFly notes how late this train reaches "
                      f"{trip.get('arr_name') or 'your station'} each day, from RFI's arrival board, starting from the day "
                      f"you added it ({started}). The picture sharpens each day.")
     primary = pick_primary(panels)
@@ -206,7 +206,7 @@ async def _flight_panels(trip, key, refresh, panels, errors, notes, today):
     if p:
         panels.append(p)
     elif flightaware.configured():
-        notes.append("FlightAware shows the last ~10 days only; the history grows as Puntuale keeps checking.")
+        notes.append("FlightAware shows the last ~10 days only; the history grows as NaspiFly keeps checking.")
     if aerodatabox.configured():
         ck = f"adb-delays-{key}"
         contract = db.cache_get(ck, 7 * 86400)

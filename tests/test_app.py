@@ -1029,7 +1029,7 @@ def test_leave_reminder_needs_a_worked_out_leave_time(client, mock):
 
 def test_static_and_export_wipe(client, mock):
     r = client.get("/")
-    assert r.status_code == 200 and "Puntuale" in r.text and "script-src 'self'" in r.headers["content-security-policy"]
+    assert r.status_code == 200 and "NaspiFly" in r.text and "script-src 'self'" in r.headers["content-security-policy"]
     assert client.get("/manifest.webmanifest").headers["content-type"].startswith("application/manifest+json")
     assert client.get("/icons/icon-192.png").status_code == 200
     client.post("/api/trips", json={"kind": "uk_rail", "date": future_day(4), "dep": "LST", "arr": "SSD", "dep_time": "04:40"})

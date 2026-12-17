@@ -1,6 +1,6 @@
 {
-  "name": "Puntuale",
-  "short_name": "Puntuale",
+  "name": "NaspiFly",
+  "short_name": "NaspiFly",
   "description": "Private trip companion: delay history, reminders, ways home.",
   "start_url": "/",
   "scope": "/",

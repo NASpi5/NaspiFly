@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Puntuale Android app with the official Android SDK (no Gradle needed).
+# Builds the NaspiFly Android app with the official Android SDK (no Gradle needed).
 # Needs: ANDROID_HOME with build-tools and platforms;android-34 (GitHub's ubuntu runners have both), a JDK 17+, zip.
 # Signing: set KEYSTORE_B64 + KEYSTORE_PASSWORD (alias "puntuale") to sign with your own key, so updates
 # install over the previous version. Without them a throwaway key is generated for this build only.
@@ -14,7 +14,7 @@ JAR="$SDK/platforms/android-34/android.jar"
 
 VERSION_NAME="$(sed -n 's/.*VERSION = "\(.*\)".*/\1/p' src/app/puntuale/BuildInfo.java)"
 VERSION_CODE="$(echo "$VERSION_NAME" | awk -F. '{print $1*10000 + $2*100 + $3}')"
-echo "Building Puntuale $VERSION_NAME ($VERSION_CODE) with $(basename "$BT") and android-34"
+echo "Building NaspiFly $VERSION_NAME ($VERSION_CODE) with $(basename "$BT") and android-34"
 
 rm -rf build out && mkdir -p build/gen build/classes build/dex out
 "$BT/aapt2" compile --dir res -o build/res.zip
@@ -35,10 +35,10 @@ else
   echo "WARNING: no KEYSTORE_B64/KEYSTORE_PASSWORD, signing with a throwaway key (uninstall before installing the next build)"
   PASS="$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 20)"
   keytool -genkeypair -keystore build/release.jks -storepass "$PASS" -keypass "$PASS" -alias puntuale \
-    -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Puntuale" >/dev/null 2>&1
+    -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=NaspiFly" >/dev/null 2>&1
 fi
 "$BT/apksigner" sign --ks build/release.jks --ks-key-alias puntuale --ks-pass "pass:$PASS" --key-pass "pass:$PASS" \
-  --out "out/puntuale-$VERSION_NAME.apk" build/aligned.apk
-"$BT/apksigner" verify --print-certs "out/puntuale-$VERSION_NAME.apk"
-"$BT/aapt2" dump badging "out/puntuale-$VERSION_NAME.apk" | head -3
-sha256sum "out/puntuale-$VERSION_NAME.apk" | tee "out/puntuale-$VERSION_NAME.apk.sha256"
+  --out "out/naspifly-$VERSION_NAME.apk" build/aligned.apk
+"$BT/apksigner" verify --print-certs "out/naspifly-$VERSION_NAME.apk"
+"$BT/aapt2" dump badging "out/naspifly-$VERSION_NAME.apk" | head -3
+sha256sum "out/naspifly-$VERSION_NAME.apk" | tee "out/naspifly-$VERSION_NAME.apk.sha256"

@@ -1,4 +1,4 @@
-# Puntuale
+# NaspiFly
 
 A private trip companion that runs on your own server and installs on your phone as an app.
 
@@ -77,17 +77,21 @@ Getting the keys:
 - **TfL** (optional): [api-portal.tfl.gov.uk](https://api-portal.tfl.gov.uk/).
 
 Notes on the data:
-- Italian railways publish no delay history, so Puntuale notes how late each Italian train you track reaches
+- Italian railways publish no delay history, so NaspiFly notes how late each Italian train you track reaches
   your station every day, from the day you add the trip: a train stays on RFI's arrival board, with its
   delay, until it pulls in. The picture sharpens each day.
-- ViaggiaTreno's API answers scripts with 403 (it's meant for its own web page), so Puntuale doesn't use it.
-- FlightAware's Personal tier only reaches ~10 days back; Puntuale keeps every finished flight it sees,
+- ViaggiaTreno's API answers scripts with 403 (it's meant for its own web page), so NaspiFly doesn't use it.
+- FlightAware's Personal tier only reaches ~10 days back; NaspiFly keeps every finished flight it sees,
   so history for routes you fly grows over time.
 - AeroDataBox's on-time share is estimated from its delay percentiles (marked "about").
 - A plane parked at the gate, or out over the sea, reaches no ADS-B receiver. In the air the map then uses
   FlightAware's position, or works it out from the take-off and landing times (and says so).
 
 ## Deploy (Raspberry Pi / any Docker host)
+
+NaspiFly was called Puntuale. Names you never see keep the old one, so existing installs update in place: the
+container and image (`puntuale`), the data file (`data/puntuale.db`), the Android package and its `puntuale://`
+link, and the signing key alias.
 
 ```sh
 # 1. Put the folder on the server, e.g. ~/docker/puntuale, then:
@@ -122,8 +126,8 @@ list then starts with Kit's luggage: choose which bags the trip takes (until you
 it) and tick things off; the ticks are saved in Kit. Unpacked Kit items go into the night-before and
 time-to-leave pushes, the passport line included. Settings shows whether Kit is answering.
 
-- Kit only answers on loopback. Puntuale runs with host networking, so `127.0.0.1` reaches it.
-- Kit and Puntuale both default to port 8330: give Puntuale another `PORT` (and point Tailscale Serve at it).
+- Kit only answers on loopback. NaspiFly runs with host networking, so `127.0.0.1` reaches it.
+- Kit and NaspiFly both default to port 8330: give NaspiFly another `PORT` (and point Tailscale Serve at it).
 - Only Kit's luggage places are read: each bag's name and the names and counts of what's in it. Lockers, their
   PINs and every other place are dropped as soon as Kit's answer arrives.
 - When Kit doesn't answer, the trip's own list still works and the pushes still go out, without Kit's items.
@@ -144,7 +148,7 @@ It stores only your server address; everything else stays on the server, so the 
   to the repo as Actions secrets `ANDROID_KEYSTORE_B64` and `ANDROID_KEYSTORE_PASSWORD`:
 
   ```sh
-  keytool -genkeypair -keystore puntuale.jks -alias puntuale -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Puntuale"
+  keytool -genkeypair -keystore puntuale.jks -alias puntuale -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=NaspiFly"
   base64 -w0 puntuale.jks   # paste as ANDROID_KEYSTORE_B64
   ```
 
@@ -156,8 +160,8 @@ Transitous only serves open-source, non-commercial apps, sends no keys, and asks
 User-Agent. Publish this folder (MIT licence included) and point `TRANSITOUS_CONTACT` at it:
 
 ```sh
-git init -b main && git add . && git commit -m "Puntuale"
-gh repo create puntuale --public --source . --push
+git init -b main && git add . && git commit -m "NaspiFly"
+gh repo create NaspiFly --public --source . --push
 ```
 
 `.env` and `data/` are git-ignored, so keys and trips stay off GitHub. Keep `TRANSITOUS_CONTACT`
@@ -178,7 +182,7 @@ DATA_DIR=./data uvicorn app.main:app --reload --port 8330
 
 ## Credits and licences
 
-Puntuale is MIT-licensed. Rail data: National Rail Enquiries (Darwin, HSP). Journey planning powered by
+NaspiFly is MIT-licensed. Rail data: National Rail Enquiries (Darwin, HSP). Journey planning powered by
 TfL Open Data (contains OS data © Crown copyright and database rights) and [Transitous](https://transitous.org/sources/)
 (© OpenStreetMap contributors). Airports: [mwgg/Airports](https://github.com/mwgg/Airports) (MIT).
 GB stations: [davwheat/uk-railway-stations](https://github.com/davwheat/uk-railway-stations) (ODbL; the

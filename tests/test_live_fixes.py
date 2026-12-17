@@ -83,7 +83,7 @@ def test_plane_and_weather_feeds_get_no_contact(client, mock):
     assert {c.url.host for c in asked} == {"api.adsb.lol", "opendata.adsb.fi", "aviationweather.gov"}
     contact = os.environ["TRANSITOUS_CONTACT"]
     for c in asked:  # the registration or airport codes, and nothing that says who is asking
-        assert c.headers["User-Agent"] == f"Puntuale/{config.VERSION}"
+        assert c.headers["User-Agent"] == f"NaspiFly/{config.VERSION}"
     assert contact in config.user_agent()  # Transitous still gets the contact its policy asks for
 
 

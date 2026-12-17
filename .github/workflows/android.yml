@@ -32,7 +32,7 @@ jobs:
         run: android/build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: puntuale-apk
+          name: naspifly-apk
           path: android/out/
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/app-v') || inputs.release
@@ -43,5 +43,5 @@ jobs:
           TAG="$GITHUB_REF_NAME"
           case "$TAG" in app-v*) ;; *) TAG="app-v$VERSION" ;; esac
           gh release create "$TAG" android/out/*.apk android/out/*.sha256 --target "$GITHUB_SHA" \
-            --title "Puntuale app ${TAG#app-v}" \
-            --notes "Android app for your self-hosted Puntuale server. Install the APK, then enter your server's https address."
+            --title "NaspiFly app ${TAG#app-v}" \
+            --notes "Android app for your self-hosted NaspiFly server. Install the APK, then enter your server's https address."

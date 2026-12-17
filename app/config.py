@@ -3,7 +3,7 @@ import logging
 import os
 import re
 
-APP_NAME = "Puntuale"
+APP_NAME = "NaspiFly"
 VERSION = "1.0.0"
 
 

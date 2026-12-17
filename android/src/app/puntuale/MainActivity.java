@@ -39,7 +39,7 @@ import android.widget.FrameLayout;
 import android.widget.Toast;
 
 /**
- * A thin shell around your self-hosted Puntuale server. It stores only the server address;
+ * A thin shell around your self-hosted NaspiFly server. It stores only the server address;
  * trips, reminders and history all live on the server. Links outside the server open in other apps.
  */
 public class MainActivity extends Activity {
@@ -246,7 +246,7 @@ public class MainActivity extends Activity {
                 + "button{border:0;border-radius:12px;padding:12px 22px;margin:6px;font:600 15px system-ui;background:"
                 + btn + ";color:" + btnFg + "}button.alt{background:transparent;color:" + btn + "}</style></head>"
                 + "<body><main><h1>Can't reach your server</h1>"
-                + "<p>Is Tailscale connected? Puntuale only works over your tailnet.</p>"
+                + "<p>Is Tailscale connected? NaspiFly only works over your tailnet.</p>"
                 + "<p style='font-size:12px'>" + TextUtils.htmlEncode(why == null ? "" : why) + "</p>"
                 + "<button onclick='PuntualeApp.retry()'>Try again</button><br>"
                 + "<button class='alt' onclick='PuntualeApp.changeServer()'>Change server address</button>"
@@ -309,7 +309,7 @@ public class MainActivity extends Activity {
             ContentValues v = new ContentValues();
             v.put(MediaStore.Images.Media.DISPLAY_NAME, "boarding-pass-" + System.currentTimeMillis() + ".jpg");
             v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
-            v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Puntuale");
+            v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/NaspiFly");
             cameraUri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
             if (cameraUri != null) {
                 Intent shoot = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);

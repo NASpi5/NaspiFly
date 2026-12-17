@@ -1,5 +1,5 @@
 """RFI live station boards (iechub.rfi.it): the departure and arrival screens of every Italian station, for
-every operator (Trenitalia, Italo, Trenord...). Public pages, no key. Puntuale reads a board only while one of
+every operator (Trenitalia, Italo, Trenord...). Public pages, no key. NaspiFly reads a board only while one of
 your trains is due there, and keeps each copy for a minute.
 """
 from __future__ import annotations
