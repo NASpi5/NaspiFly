@@ -276,7 +276,7 @@ def test_before_take_off_the_inbound_aircraft_is_looked_up(client, mock, yours):
     """FlightAware may not have put a plane on your flight yet, or swapped it: the map shows the flight bringing
     your plane, so it looks for the aircraft that flight names."""
     _upcoming(mock, registration=yours)
-    _inbound(mock, registration="EI-IMN")
+    _inbound(mock, registration="EI-ABC")
     tid = _today_flight(client)
     d = client.get(f"/api/trips/{tid}/live?refresh=1").json()
     mock.adsb_by_host = {"api.adsb.lol": EMPTY}  # out of range of adsb.lol's receivers, not adsb.fi's
@@ -284,11 +284,11 @@ def test_before_take_off_the_inbound_aircraft_is_looked_up(client, mock, yours):
     m = client.get(f"/api/trips/{tid}/map").json()
     ip = m["inbound_position"]
     assert ip["source"] == "adsb.fi" and ip["lat"] == 47.1 and ip["alt_ft"] == 36000
-    assert mock.adsb_asked == ["/v2/reg/EI-IMN", "/api/v2/registration/EI-IMN"]
+    assert mock.adsb_asked == ["/v2/reg/EI-ABC", "/api/v2/registration/EI-ABC"]
     assert not _paid_positions(mock)
     # the plane is named as the one looked up, on the map and in why it's late
-    assert m["inbound"]["registration"] == "EI-IMN"
-    assert next(r["text"] for r in d["explain"]["reasons"] if r["kind"] == "inbound").startswith("Your plane (EI-IMN) comes")
+    assert m["inbound"]["registration"] == "EI-ABC"
+    assert next(r["text"] for r in d["explain"]["reasons"] if r["kind"] == "inbound").startswith("Your plane (EI-ABC) comes")
 
 
 def test_flightaware_is_paid_only_after_every_free_feed(client, mock):

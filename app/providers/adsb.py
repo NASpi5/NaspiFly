@@ -1,7 +1,7 @@
 """Live aircraft positions from free, community ADS-B feeds (adsb.lol, adsb.fi), by registration.
 
 Free and keyless, so the map can show your plane while it is still flying in to collect you, and in the air,
-without spending FlightAware money. Only the registration (e.g. EI-IMN) is sent. A plane parked at the gate,
+without spending FlightAware money. Only the registration (e.g. EI-ABC) is sent. A plane parked at the gate,
 or out of receiver range (over the sea), is simply not there: the caller falls back to FlightAware or an estimate.
 """
 from __future__ import annotations
