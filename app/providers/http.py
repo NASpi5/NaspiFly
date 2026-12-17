@@ -54,6 +54,7 @@ async def request(provider: str, method: str, url: str, *, retries: int = 0, **k
                 delay *= 2.5
                 continue
             raise ProviderError(provider, f"network error: {exc.__class__.__name__}") from None
+        _quota(provider, resp)
         if resp.status_code in (429, 502, 503, 504) and attempt < retries:
             await asyncio.sleep(delay)
             delay *= 2.5
@@ -62,6 +63,15 @@ async def request(provider: str, method: str, url: str, *, retries: int = 0, **k
             text = resp.text[:200].replace("\n", " ")
             raise ProviderError(provider, f"HTTP {resp.status_code}: {text}", resp.status_code)
         return resp
+
+
+def _quota(provider: str, resp: httpx.Response) -> None:
+    """A provider's own quota headers, when it sends them, are kept for the usage page. Never fails the call."""
+    try:
+        from .. import usage
+        usage.headers_seen(provider, resp.headers)
+    except Exception:  # noqa: BLE001 - bookkeeping only
+        log.debug("quota headers from %s not kept", provider, exc_info=True)
 
 
 def json_body(provider: str, resp: httpx.Response):

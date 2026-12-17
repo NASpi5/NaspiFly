@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import (archive, booking, config, db, explain, italy, itinerary, live, livemap, lookup, photos, refdata, reminders,
-               routing, scheduler, stats, tickets, wrapped)
+               routing, scheduler, stats, tickets, usage, wrapped)
 from .providers import adsb, aerodatabox, flightaware, hsp, kit, ldb, metar, ntfy, rfi, transitous
 from .providers.http import ProviderError, aclose, json_body, request
 from .util import haversine_km, iso, local_span, now_utc, parse_dt, parse_hhmm, tz
@@ -87,9 +87,9 @@ def get_config():
         "photos": config.DESTINATION_PHOTOS,
         "providers": {
             "flightaware": {"configured": flightaware.configured(), "spend": flightaware.spend_this_month(),
-                            "budget": config.FLIGHTAWARE_BUDGET_USD},
+                            "budget": usage.fa_budget()},
             "aerodatabox": {"configured": aerodatabox.configured(), "units": aerodatabox.units_this_month(),
-                            "cap": config.AERODATABOX_MAX_UNITS, "via": config.AERODATABOX_VIA},
+                            "cap": usage.adb_cap(), "via": config.AERODATABOX_VIA},
             "hsp": {"configured": hsp.configured(), "calls": db.get_usage("hsp")["calls"]},
             "ldb": {"configured": ldb.configured(), "calls": db.get_usage("ldb")["calls"]},
             "rfi": {"configured": rfi.configured(), "calls": db.get_usage("rfi")["calls"]},
@@ -98,7 +98,32 @@ def get_config():
             "ntfy": {"configured": ntfy.configured(), "topic": config.NTFY_TOPIC, "calls": db.get_usage("ntfy")["calls"]},
             "kit": {"configured": kit.configured()},
         },
+        "usage_warn": usage.warnings(),  # paid sources near or at their monthly limit, for the nudge at home
     }
+
+
+@app.get("/api/usage")
+def get_usage():
+    """Every data source: what it's for, what it costs, how much of it this month and today, the limits."""
+    return usage.report()
+
+
+class LimitsIn(BaseModel):
+    flightaware_budget_usd: float | None = Field(default=None, ge=0, le=1000)
+    aerodatabox_max_units: int | None = Field(default=None, ge=0, le=1_000_000)
+    paused: list[str] | None = None
+    reset: list[Literal["flightaware_budget_usd", "aerodatabox_max_units"]] = []
+
+
+@app.put("/api/usage/limits")
+def put_limits(body: LimitsIn):
+    """Lower limits for the paid sources than the .env ceiling, or a pause. Above the ceiling is refused."""
+    values = body.model_dump(exclude_unset=True, exclude={"reset"})
+    values = {k: v for k, v in values.items() if v is not None}
+    for k in body.reset:
+        values[k] = None  # back to the .env ceiling
+    usage.set_limits(values)
+    return usage.report()
 
 
 @app.get("/api/settings")
@@ -161,6 +186,7 @@ async def search_places(q: str = Query(min_length=2, max_length=120)):
     if POSTCODE.match(q.strip()):
         try:
             resp = await request("postcodes", "GET", f"https://api.postcodes.io/postcodes/{q.strip().replace(' ', '')}")
+            db.add_usage("postcodes", 1)
             r = json_body("postcodes", resp).get("result") or {}
             if r.get("latitude") is not None:
                 out.append({"name": r.get("postcode"), "area": r.get("admin_district"), "lat": r["latitude"], "lon": r["longitude"],

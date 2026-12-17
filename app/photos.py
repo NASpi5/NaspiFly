@@ -121,6 +121,7 @@ async def for_trip(trip: dict) -> dict | None:
 
 async def _get_json(url: str, params: dict | None = None) -> dict:
     resp = await request(PROVIDER, "GET", url, params=params, retries=1)
+    db.add_usage(PROVIDER, 1)
     return json_body(PROVIDER, resp)
 
 
@@ -225,6 +226,7 @@ async def _commons_photo(name: str, article: dict) -> dict | None:
     if not src:
         return None
     resp = await request(PROVIDER, "GET", src, headers={"Accept": "image/jpeg,image/*"}, retries=1)
+    db.add_usage(PROVIDER, 1)
     body = resp.content
     if not body.startswith(b"\xff\xd8\xff") or len(body) > 4_000_000:
         return None

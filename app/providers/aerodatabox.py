@@ -7,7 +7,7 @@ Both marketplaces meter API units, not requests, so usage is counted in units.
 """
 from __future__ import annotations
 
-from .. import config, db
+from .. import config, db, usage
 from ..util import iso, parse_dt, parse_timespan
 from .http import NotConfigured, ProviderError, json_body, request
 
@@ -35,7 +35,9 @@ def units_this_month() -> int:
 async def _get(path: str, params: dict | None = None, units: int = STATUS_UNITS):
     if not configured():
         raise NotConfigured(PROVIDER, "AERODATABOX_API_KEY not set")
-    cap = config.AERODATABOX_MAX_UNITS
+    if usage.is_paused(PROVIDER):
+        raise ProviderError(PROVIDER, "paused in Settings, Usage and limits")
+    cap = usage.adb_cap()
     if cap and units_this_month() + units > cap:
         raise ProviderError(PROVIDER, f"monthly cap of {cap} units reached")
     base, headers = _endpoint()

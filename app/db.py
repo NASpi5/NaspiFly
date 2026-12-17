@@ -79,6 +79,12 @@ SCHEMA = [
         created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS archive_date ON archive(local_date);
     """,
+    # v4: calls per provider per day, for the usage page's 30-day chart and the daily caps
+    """
+    CREATE TABLE IF NOT EXISTS usage_day (
+        provider TEXT NOT NULL, day TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0,
+        PRIMARY KEY (provider, day));
+    """,
 ]
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -182,10 +188,16 @@ def cache_put(key: str, value) -> None:
 # ---------- usage ----------
 
 def add_usage(provider: str, calls: int = 1, cost: float = 0.0) -> None:
+    """Counts calls (API units for AeroDataBox) and list-price cost, per month and per UTC day."""
     from .util import month_key
-    execute("INSERT INTO usage(provider, month, calls, cost) VALUES(?, ?, ?, ?) "
-            "ON CONFLICT(provider, month) DO UPDATE SET calls=calls+excluded.calls, cost=cost+excluded.cost",
-            (provider, month_key(), calls, cost))
+    now = now_utc()
+    with _lock:
+        execute("INSERT INTO usage(provider, month, calls, cost) VALUES(?, ?, ?, ?) "
+                "ON CONFLICT(provider, month) DO UPDATE SET calls=calls+excluded.calls, cost=cost+excluded.cost",
+                (provider, month_key(now), calls, cost))
+        execute("INSERT INTO usage_day(provider, day, calls, cost) VALUES(?, ?, ?, ?) "
+                "ON CONFLICT(provider, day) DO UPDATE SET calls=calls+excluded.calls, cost=cost+excluded.cost",
+                (provider, now.date().isoformat(), calls, cost))
 
 
 def get_usage(provider: str) -> dict:

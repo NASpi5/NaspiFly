@@ -63,6 +63,15 @@ A private trip companion that runs on your own server and installs on your phone
 
 Every source is optional: the app shows what it has and says what's missing.
 
+**Usage and limits** (Settings, then *Every API: usage, limits and costs*): what each source has been asked
+this month and today, a 30-day chart, and for the two paid ones how much of their monthly limit is used, where
+the month ends at the pace so far, and when the count starts again (the 1st, UTC). The `.env` values
+(`FLIGHTAWARE_BUDGET_USD`, `AERODATABOX_MAX_UNITS_PER_MONTH`) are the ceilings; the page can set a lower limit
+or pause either source. A push goes out at 80% of a limit and when it's reached, once a month each, and the
+home screen says so too. These are NaspiFly's own counts, at the providers' list prices. RapidAPI also says how
+much of your plan is left with every answer, and the page shows that as last seen. FlightAware has no API for
+your account's spend: the official figure is on the [AeroAPI portal](https://www.flightaware.com/aeroapi/portal/).
+
 Getting the keys:
 - **FlightAware**: on the [AeroAPI page](https://www.flightaware.com/commercial/aeroapi/) pick *Personal*,
   *Get started*. It needs a card on file. Keys are under *My AeroAPI > API Keys*.

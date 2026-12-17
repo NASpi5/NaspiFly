@@ -347,7 +347,7 @@ async function viewTrips() {
   const groups = groupTrips(trips);
   const up = groups.filter((g) => !g.past).sort((a, b) => new Date(a.next.sched_dep) - new Date(b.next.sched_dep));
   const past = groups.filter((g) => g.past).reverse();
-  let html = "";
+  let html = `<div id="use-nudge">${useNudge(state.config)}</div>`;
   if (!state.places.length) {
     html += `<a class="nudge" href="#/settings">${ic("home", "lg")}<span><b>Add your home</b>
       <span>So NaspiFly can tell you when to leave and how to get back.</span></span></a>`;
@@ -370,6 +370,8 @@ async function viewTrips() {
   if (first) first.addEventListener("click", () => { location.hash = "#/add"; });
   homeArchive(trips.length > 0);
   fillPhotos([...up, ...past].map((g) => g.dest));
+  // the limits may have moved since the app opened (it can stay open for days)
+  api("/config").then((c) => { if (fromCopy(c) || !here()) return; state.config = c; const n = $("#use-nudge"); if (n) n.innerHTML = useNudge(c); }).catch(() => {});
 }
 
 /* Under the trips: the way into the archive, and in December and January the year in travel. The archive is only
@@ -2092,8 +2094,6 @@ async function viewSettings() {
   } catch (e) { if (here()) $("#set").innerHTML = errorCard(e); return; }
   if (!here()) return;
   const c = state.config, P = c.providers;
-  const prov = (key, name, extra) => `<div class="provider"><span class="dot ${P[key].configured ? "on" : ""}"></span><div class="grow">
-    <div class="t1">${esc(name)}</div><div class="t2 small muted">${P[key].configured ? esc(extra || "Connected") : "Not configured"}</div></div></div>`;
   $("#set").innerHTML = `
     <div class="card"><h2>Places</h2>
       <ul class="list">${state.places.map((p) => `<li><span class="place-ic">${ic(p.is_home ? "home" : "pin", "sm")}</span><div class="grow"><div class="t1">${esc(p.name)}</div>
@@ -2140,16 +2140,12 @@ async function viewSettings() {
       <p class="muted" style="margin-top:0">Pushed to your ntfy server, topic <b>${esc(P.ntfy.topic)}</b>. Subscribe to it in the ntfy app on your Pixel.</p>
       <div class="actions"><button class="btn tonal" id="n-test">Send a test</button></div></div>
 
-    <div class="card"><h2>Data sources</h2>
-      ${prov("flightaware", "FlightAware AeroAPI", `$${P.flightaware.spend.toFixed(2)} of $${P.flightaware.budget.toFixed(2)} budget this month`)}
-      ${prov("aerodatabox", "AeroDataBox", `${P.aerodatabox.units} of ${P.aerodatabox.cap || "∞"} units this month (${P.aerodatabox.via})`)}
-      ${prov("hsp", "National Rail history (HSP)", `${P.hsp.calls} calls this month`)}
-      ${prov("ldb", "National Rail live boards", `${P.ldb.calls} calls this month`)}
-      ${prov("rfi", "RFI station boards (Italian trains, live)", `${P.rfi.calls} calls this month`)}
-      ${prov("tfl", "TfL journey planner", P.tfl.app_key ? "With app key" : "No app key (lower rate limit)")}
-      ${prov("transitous", "Transitous routing and Italian timetables", `${P.transitous.calls} calls this month`)}
+    <div class="card"><h2>Data sources and usage</h2>
+      ${useMeterRow("FlightAware AeroAPI", P.flightaware.configured, P.flightaware.spend, P.flightaware.budget, "usd")}
+      ${useMeterRow("AeroDataBox", P.aerodatabox.configured, P.aerodatabox.units, P.aerodatabox.cap, "units")}
       <div class="provider" id="kit-row"><span class="dot"></span><div class="grow"><div class="t1">Kit (bags to pack)</div>
         <div class="t2 small muted" aria-live="polite">${P.kit && P.kit.configured ? "Checking…" : "Not set up (KIT_URL)"}</div></div></div>
+      <div class="actions"><a class="btn tonal block" href="#/usage">Every API: usage, limits and costs</a></div>
       <p class="note">Keys live in the .env file on the Pi, never in the app.</p></div>
 
     <div class="card"><h2>Your data</h2>
@@ -2232,6 +2228,179 @@ async function viewSettings() {
   });
 }
 
+/* ---------------------------------------------------------------- usage and limits
+   What every data source has cost this month and today, the limits the paid ones are held to, a pause for them,
+   and what a provider says is left of its own quota. NaspiFly's own count: FlightAware has no API for your spend. */
+const usd = (v) => "$" + (Math.abs(v * 100 - Math.round(v * 100)) > 1e-6 ? v.toFixed(3) : v.toFixed(2));
+const useAmount = (v, unit) => (unit === "usd" ? usd(v) : `${Math.round(v)} ${unit === "units" ? (Math.round(v) === 1 ? "unit" : "units") : unit}`);
+const resetDay = (isoDay) => new Date(`${isoDay}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+const nextReset = () => { const d = new Date(); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)).toISOString().slice(0, 10); };
+function agoText(iso) {
+  const m = Math.max(0, Math.round((Date.now() - new Date(iso)) / 60000));
+  if (m < 2) return "just now";
+  if (m < 90) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  return h < 36 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
+}
+/* A bar showing how much of a limit is used: amber from 80%, red at the limit. */
+function useMeter(used, capv, label) {
+  const pct = capv > 0 ? Math.min(100, (100 * used) / capv) : (used > 0 ? 100 : 0);
+  const tone = pct >= 100 ? "stop" : pct >= 80 ? "warn" : "";
+  return `<div class="meter ${tone}" role="img" aria-label="${esc(label)}"><i style="width:${pct.toFixed(1)}%"></i></div>`;
+}
+/* Settings' short version: the two paid sources. */
+function useMeterRow(name, on, used, capv, unit) {
+  if (!on) return `<div class="provider"><span class="dot"></span><div class="grow"><div class="t1">${esc(name)}</div><div class="t2 small muted">Not configured</div></div></div>`;
+  const text = capv || unit === "usd" ? `${useAmount(used, unit)} of ${useAmount(capv, unit)} this month` : `${useAmount(used, unit)} this month, no cap`;
+  return `<div class="provider use-row"><span class="dot on"></span><div class="grow"><div class="t1">${esc(name)}</div>
+    <div class="t2 small muted">${esc(text)}</div>${capv || unit === "usd" ? useMeter(used, capv, text) : ""}</div></div>`;
+}
+/* 30 days as bars, today last. Drawn, so it says the same in words for screen readers. */
+function useSpark(series, unit, firstDay) {
+  const max = Math.max(...series, 0);
+  const total = series.reduce((a, b) => a + b, 0);
+  if (!max) return `<p class="small muted spark-none">Nothing in the last ${series.length} days.</p>`;
+  const w = 4, gap = 2, h = 28, W = series.length * (w + gap) - gap;
+  const bars = series.map((v, i) => {
+    const bh = v ? Math.max(2, (v / max) * h) : 0;
+    return bh ? `<rect x="${i * (w + gap)}" y="${(h - bh).toFixed(1)}" width="${w}" height="${bh.toFixed(1)}" rx="1"${i === series.length - 1 ? ' class="today"' : ""}/>` : "";
+  }).join("");
+  const peak = series.indexOf(max);
+  const peakDay = new Date(Date.parse(`${firstDay}T00:00:00Z`) + peak * 86400000).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+  const words = `Last ${series.length} days: ${useAmount(total, unit)}, the most on ${peakDay} (${useAmount(max, unit)})`;
+  return `<div class="spark"><svg viewBox="0 0 ${W} ${h}" width="${W}" height="${h}" preserveAspectRatio="none" aria-hidden="true">${bars}</svg>
+    <span class="small muted">${esc(words)}</span></div>`;
+}
+const USE_STATUS = { ok: ["good", "Fine"], warn: ["warn", "Near the limit"], stop: ["bad", "Stopped: limit reached"], paused: ["neutral", "Paused"], off: ["neutral", "Not set up"] };
+function useChip(p) {
+  const [tone, text] = USE_STATUS[p.status] || USE_STATUS.ok;
+  const t = p.status === "warn" && p.limit && p.limit.pct != null ? `${p.limit.pct}% used` : text;
+  return `<span class="chip ${tone}">${esc(t)}</span>`;
+}
+function useReported(p) {
+  return (p.reported || []).map((q) => {
+    const who = p.key === "aerodatabox" ? (p.via === "apimarket" ? "API.Market" : "RapidAPI") : p.name;
+    const left = q.remaining != null && q.limit != null ? `${q.remaining} of ${q.limit} ${q.what} left` : q.remaining != null ? `${q.remaining} ${q.what} left` : `limit ${q.limit} ${q.what}`;
+    const reset = q.reset_at ? `, resets ${fDayTime(q.reset_at)}` : "";
+    return `<p class="small use-said">${ic("check", "sm")} <span>${esc(who)} says: ${esc(left)}${esc(reset)} <span class="muted">(seen ${esc(agoText(q.at))})</span></span></p>`;
+  }).join("");
+}
+function usePaid(p, rep) {
+  const L = p.limit;
+  const reset = resetDay(rep.resets_on);
+  let body = `<p class="muted use-for">${esc(p.use)}</p>`;
+  if (!p.configured) {
+    body += `<p class="small muted">No key in the .env file, so NaspiFly never calls it.</p>`;
+  } else if (L) {
+    const capText = L.unit === "units" && !L.cap ? "no cap" : useAmount(L.cap, L.unit);
+    const line = L.unit === "units" && !L.cap ? `${useAmount(L.used, L.unit)} this month, no cap` : `${useAmount(L.used, L.unit)} of ${capText} this month`;
+    body += `<div class="use-big"><b>${esc(useAmount(L.used, L.unit))}</b><span class="muted"> of ${esc(capText)}${L.own ? " (your limit)" : ""}</span></div>`;
+    if (L.unit === "usd" || L.cap) body += useMeter(L.used, L.cap, line);
+    const bits = [];
+    if (L.left != null) bits.push(`${useAmount(L.left, L.unit)} left`);
+    bits.push(`resets ${reset}`);
+    body += `<p class="small muted">${esc(cap(bits.join(", ")))}</p>`;
+    if (L.projected > L.used && rep.day_of_month < rep.month_days && p.status !== "paused") {
+      const over = (L.unit === "usd" || L.cap) && L.projected > L.cap;
+      body += `<p class="small ${over ? "use-over" : "muted"}">At this month's pace, about ${esc(useAmount(L.projected, L.unit))} by the end of the month${over ? ": it will stop at the limit before then" : ""}.</p>`;
+    }
+  }
+  if (p.configured) {
+    body += `<p class="small muted">Today: ${esc(useAmount(p.today.calls, p.key === "aerodatabox" ? "units" : "calls"))}${p.key === "flightaware" ? `, ${esc(usd(p.today.cost))}` : ""}.</p>`;
+    body += useSpark(p.series, p.series_unit, rep.first_day);
+    body += useReported(p);
+  }
+  body += `<p class="small muted use-price"><b>Free:</b> ${esc(p.free)}.${p.price ? ` <b>Price:</b> ${esc(p.price)}.` : ""}</p>`;
+  if (p.configured && p.pausable) {
+    const ceil = L ? L.ceiling : 0;
+    const isUsd = p.key === "flightaware";
+    const field = isUsd ? "flightaware_budget_usd" : "aerodatabox_max_units";
+    body += `<div class="set-group use-ctl">
+      <div class="set-row"><div><label class="t1" for="lim-${p.key}">Monthly limit</label>
+        <div class="t2">${isUsd ? `Up to ${esc(usd(ceil))}, the ceiling in the .env file` : ceil ? `Up to ${ceil} units, the ceiling in the .env file` : "The .env file sets no ceiling"}</div></div>
+        <span class="unit">${isUsd ? "<em class=\"pre\">$</em>" : ""}<input class="in sm" type="number" inputmode="decimal" id="lim-${p.key}" min="0" ${ceil ? `max="${ceil}"` : ""} step="${isUsd ? "0.01" : "1"}" value="${L && (L.cap || isUsd) ? L.cap : ""}">${isUsd ? "" : "<em>units</em>"}</span></div>
+      <div class="actions"><button class="btn tonal" type="button" data-lim-reset="${field}" ${L && L.own ? "" : "hidden"}>Back to the .env ceiling</button>
+        <button class="btn" type="button" data-lim-save="${p.key}" data-field="${field}">Save limit</button></div>
+      <div class="set-row"><div><div class="t1">Pause</div><div class="t2">No calls at all until you switch it back on. The free sources carry on.</div></div>
+        <label class="switch"><input type="checkbox" data-pause="${p.key}" ${p.paused ? "checked" : ""} aria-label="Pause ${esc(p.name)}"><span></span></label></div></div>`;
+  }
+  const portal = p.key === "flightaware" ? "FlightAware has no API for your spend, so the official figure is only on its portal." : "";
+  if (p.dashboard) body += `<p class="small use-link">${portal ? `<span class="muted">${esc(portal)}</span> ` : ""}<a href="${esc(p.dashboard)}" target="_blank" rel="noopener noreferrer">${p.key === "flightaware" ? "AeroAPI portal" : p.via === "apimarket" ? "API.Market dashboard" : "RapidAPI usage and billing"} ${ic("open", "sm")}</a></p>`;
+  return `<section class="card use-card" id="use-${p.key}"><h2><span class="grow">${esc(p.name)}</span>${useChip(p)}</h2>${body}</section>`;
+}
+function useFree(p, rep) {
+  const L = p.limit;
+  const bits = [];
+  if (!p.configured) bits.push("Not set up");
+  else {
+    bits.push(`${p.month.calls} ${p.month.calls === 1 ? "call" : "calls"} this month`, `${p.today.calls} today`);
+    if (L && L.per === "day") bits.push(`${L.used} of ${L.cap} route plans today (NaspiFly's own cap)`);
+    if (p.key === "tfl") bits.push(p.app_key ? "with an app key" : "no app key");
+  }
+  const tone = p.status === "warn" ? "warn" : p.status === "stop" ? "stop" : "";
+  return `<li class="use-free ${tone}"><span class="dot ${p.configured ? "on" : ""}"></span><div class="grow">
+    <div class="t1">${esc(p.name)}${p.kind === "own" ? ' <span class="chip neutral">your server</span>' : ""}</div>
+    <div class="t2 small muted">${esc(p.use)}</div>
+    <div class="t2 small use-n">${esc(bits.join(", "))}</div>
+    ${L && L.per === "day" && p.configured ? useMeter(L.used, L.cap, `${L.used} of ${L.cap} today`) : ""}
+    ${p.configured ? useSpark(p.series, p.series_unit, rep.first_day) : ""}
+    ${useReported(p)}
+    <div class="t2 small muted">${esc(p.free)}.${p.dashboard ? ` <a href="${esc(p.dashboard)}" target="_blank" rel="noopener noreferrer">Account ${ic("open", "sm")}</a>` : ""}</div></div></li>`;
+}
+
+async function viewUsage() {
+  document.title = "Usage and limits | NaspiFly";
+  app.innerHTML = bar("Usage and limits") + `<main id="use"><div class="sk tall"></div><div class="sk"></div></main>`;
+  bindBar();
+  const here = stillHere();
+  let rep;
+  try { rep = await api("/usage"); } catch (e) { if (here()) $("#use").innerHTML = errorCard(e); return; }
+  if (here()) renderUsage(rep);
+}
+
+function renderUsage(rep) {
+  const paid = rep.providers.filter((p) => p.kind === "paid");
+  const rest = rep.providers.filter((p) => p.kind !== "paid");
+  const old = fromCopy(rep) ? `<p class="note use-old">${ic("refresh", "sm")} No signal: these are the numbers as last seen, ${esc(agoText(rep.at))}.</p>` : "";
+  $("#use").innerHTML = `${old}
+    <p class="muted use-intro">NaspiFly counts every call it makes. The paid sources stop at their monthly limit, so nothing is charged past it.
+      Counts start again on ${esc(resetDay(rep.resets_on))} (UTC).</p>
+    <h2 class="section-title">Paid</h2>${paid.map((p) => usePaid(p, rep)).join("")}
+    <h2 class="section-title">Free</h2>
+    <div class="card"><ul class="list use-list">${rest.map((p) => useFree(p, rep)).join("")}</ul>
+      <p class="note">Free sources can still turn you away if asked too often. NaspiFly keeps answers for a while and asks at most once a minute while you watch a trip.</p></div>
+    <p class="note">Keys live in the .env file on the Pi, never in the app. Daily counts started when this page was added.</p>`;
+  const paused = () => rep.providers.filter((p) => p.paused).map((p) => p.key);
+  const send = async (body, done) => {
+    try { const r = await api("/usage/limits", { method: "PUT", body }); rep = r; renderUsage(r); if (done) toast(done); }
+    catch (e) { toast(e.message, 6000); renderUsage(rep); }
+  };
+  $$("[data-lim-save]").forEach((b) => b.addEventListener("click", () => {
+    const input = $(`#lim-${b.dataset.limSave}`);
+    const v = input.value.trim() === "" ? NaN : Number(input.value);
+    if (!Number.isFinite(v) || v < 0) { toast("Enter a limit, 0 or more."); input.focus(); return; }
+    if (input.max && v > Number(input.max)) { toast(`At most ${input.max}: the ceiling in the .env file.`); input.focus(); return; }
+    send({ [b.dataset.field]: v }, "Limit saved");
+  }));
+  $$("[data-lim-reset]").forEach((b) => b.addEventListener("click", () => send({ reset: [b.dataset.limReset] }, "Back to the .env ceiling")));
+  $$("[data-pause]").forEach((t) => t.addEventListener("change", () => {
+    const set = new Set(paused());
+    if (t.checked) set.add(t.dataset.pause); else set.delete(t.dataset.pause);
+    send({ paused: [...set] }, t.checked ? "Paused" : "Back on");
+  }));
+}
+
+/* At home: a paid source near or at its monthly limit. */
+function useNudge(cfg) {
+  const w = (cfg && cfg.usage_warn) || [];
+  if (!w.length) return "";
+  const x = w.find((y) => y.status === "stop") || w[0];
+  const title = x.status === "stop" ? `${x.name} has reached this month's limit` : `${x.name}: ${x.pct}% of this month's limit used`;
+  const sub = x.status === "stop" ? `NaspiFly has stopped calling it until ${resetDay(nextReset())}. The free sources carry on.`
+    : "NaspiFly stops at the limit, so nothing is charged past it. Tap to see usage or set a lower limit.";
+  return `<a class="nudge" href="#/usage">${ic("bell", "lg")}<span><b>${esc(title)}</b><span>${esc(sub)}</span></span></a>`;
+}
+
 /* ---------------------------------------------------------------- router & boot */
 function route() {
   viewNo++;
@@ -2249,6 +2418,7 @@ function route() {
   if (h.startsWith("#/archive")) return viewArchive();
   if (h.startsWith("#/add")) return viewAdd();
   if (h.startsWith("#/settings")) return viewSettings();
+  if (h.startsWith("#/usage")) return viewUsage();
   return viewTrips();
 }
 window.addEventListener("hashchange", route);

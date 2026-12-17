@@ -48,6 +48,7 @@ class Mock:
         self.kit_down = False
         self.kit_patches: list[dict] = []
         self.kit_ops: set[str] = set()
+        self.adb_headers: dict = {}  # quota headers RapidAPI would send with AeroDataBox answers
 
     def fa_inbound(self):
         """The flight bringing the plane for today's FR8346 in from Bari: due in 50 min late."""
@@ -411,10 +412,10 @@ class Mock:
         if host == "aerodatabox.p.rapidapi.com":
             assert request.headers.get("X-RapidAPI-Key") == "adb-test"
             if path.endswith("/delays"):
-                return httpx.Response(200, json=self.adb_delays())
+                return httpx.Response(200, json=self.adb_delays(), headers=self.adb_headers)
             m = re.match(r"^/flights/number/([A-Z0-9]+)/(\d{4}-\d{2}-\d{2})$", path)
             if m:
-                return httpx.Response(200, json=self.adb_status(m.group(2)))
+                return httpx.Response(200, json=self.adb_status(m.group(2)), headers=self.adb_headers)
         if host == "api1.raildata.org.uk":
             if path.endswith("/serviceMetrics"):
                 assert request.headers.get("x-apikey") == "hsp-test"
@@ -493,6 +494,6 @@ def client(mock):
     from app import db
     from app.main import app
     with TestClient(app) as c:
-        for t in ("reminders", "live", "archive", "trips", "places", "observations", "cache", "settings", "usage"):
+        for t in ("reminders", "live", "archive", "trips", "places", "observations", "cache", "settings", "usage", "usage_day"):
             db.execute(f"DELETE FROM {t}")
         yield c

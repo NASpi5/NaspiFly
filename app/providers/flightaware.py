@@ -1,14 +1,14 @@
 """FlightAware AeroAPI v4 (Personal tier). Docs: https://www.flightaware.com/aeroapi/portal/documentation
 
 /flights/{ident} costs $0.005 per result set (page of 15). Personal tier returns ~10 days back and
-~2 days ahead. A budget guard keeps the monthly spend under the free $5.
+~2 days ahead. A budget guard keeps the monthly spend under the free $5 (app/usage.py: the .env ceiling or a lower one set in the app).
 """
 from __future__ import annotations
 
 from datetime import timedelta
 from urllib.parse import quote
 
-from .. import config, db
+from .. import config, db, usage
 from ..util import iso, minutes_between, now_utc, parse_dt, tz
 from .http import NotConfigured, ProviderError, json_body, request
 
@@ -24,11 +24,19 @@ def spend_this_month() -> float:
     return round(db.get_usage(PROVIDER)["cost"], 3)
 
 
-async def flights(ident: str, start=None, end=None, max_pages: int = 1) -> list[dict]:
+def _guard(cost: float) -> None:
+    """Refuses a call that would take this month past the budget (Settings, Usage and limits), or while paused."""
     if not configured():
         raise NotConfigured(PROVIDER, "FLIGHTAWARE_API_KEY not set")
-    if spend_this_month() + COST_PER_PAGE * max_pages > config.FLIGHTAWARE_BUDGET_USD:
-        raise ProviderError(PROVIDER, f"monthly budget ${config.FLIGHTAWARE_BUDGET_USD:.2f} reached")
+    if usage.is_paused(PROVIDER):
+        raise ProviderError(PROVIDER, "paused in Settings, Usage and limits")
+    budget = usage.fa_budget()
+    if spend_this_month() + cost > budget:
+        raise ProviderError(PROVIDER, f"monthly budget ${budget:.2f} reached")
+
+
+async def flights(ident: str, start=None, end=None, max_pages: int = 1) -> list[dict]:
+    _guard(COST_PER_PAGE * max_pages)
     params = {"ident_type": "designator", "max_pages": max_pages}
     if start:
         params["start"] = iso(start)
@@ -44,10 +52,7 @@ async def flights(ident: str, start=None, end=None, max_pages: int = 1) -> list[
 
 async def flight_by_id(fa_flight_id: str) -> dict | None:
     """One flight by FlightAware's own id (e.g. the one bringing your plane in), normalised. One result set."""
-    if not configured():
-        raise NotConfigured(PROVIDER, "FLIGHTAWARE_API_KEY not set")
-    if spend_this_month() + COST_PER_PAGE > config.FLIGHTAWARE_BUDGET_USD:
-        raise ProviderError(PROVIDER, f"monthly budget ${config.FLIGHTAWARE_BUDGET_USD:.2f} reached")
+    _guard(COST_PER_PAGE)
     resp = await request(PROVIDER, "GET", f"{config.FLIGHTAWARE_URL}/flights/{quote(fa_flight_id, safe='')}",
                          headers={"x-apikey": config.FLIGHTAWARE_API_KEY}, retries=1)
     db.add_usage(PROVIDER, 1, COST_PER_PAGE)
@@ -60,10 +65,7 @@ POSITION_COST = 0.010  # per result set, from the AeroAPI price list
 
 async def position(fa_flight_id: str) -> dict | None:
     """Where a flight is now: one /flights/{id}/position call. None if there's no position yet."""
-    if not configured():
-        raise NotConfigured(PROVIDER, "FLIGHTAWARE_API_KEY not set")
-    if spend_this_month() + POSITION_COST > config.FLIGHTAWARE_BUDGET_USD:
-        raise ProviderError(PROVIDER, f"monthly budget ${config.FLIGHTAWARE_BUDGET_USD:.2f} reached")
+    _guard(POSITION_COST)
     resp = await request(PROVIDER, "GET", f"{config.FLIGHTAWARE_URL}/flights/{quote(fa_flight_id, safe='')}/position",
                          headers={"x-apikey": config.FLIGHTAWARE_API_KEY}, retries=1)
     db.add_usage(PROVIDER, 1, POSITION_COST)

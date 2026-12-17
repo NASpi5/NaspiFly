@@ -1,5 +1,5 @@
 // Offline shell + last-known trip data, so a trip you have opened before still opens at the gate with no signal.
-const SHELL = "puntuale-shell-v7";
+const SHELL = "puntuale-shell-v8";
 const DATA = "puntuale-data-v1";
 const ASSETS = ["/", "/styles.css", "/app.js", "/map.js", "/geo/world.json", "/theme.js", "/manifest.webmanifest", "/icons/favicon.svg", "/icons/icon-192.png",
   "/fonts/barlow-latin-400-normal.woff2", "/fonts/barlow-latin-500-normal.woff2", "/fonts/barlow-latin-600-normal.woff2",
@@ -44,8 +44,8 @@ self.addEventListener("fetch", (e) => {
   }
   if (url.pathname.startsWith("/api/")) {
     // /api/kit: Kit's bags as last seen, so the packing list still shows them with no signal; the archive, its map
-    // and the year in travel open in the air as they were last seen
-    const cacheable = /^\/api\/(trips(\/\d+(\/(stats|routes|photo|live|map))?)?|config|settings|kit|archive(\/map)?|wrapped\/\d{4})$/.test(url.pathname) && !url.search.includes("refresh");
+    // and the year in travel open in the air as they were last seen, and so does what each API has cost
+    const cacheable = /^\/api\/(trips(\/\d+(\/(stats|routes|photo|live|map))?)?|config|settings|kit|usage|archive(\/map)?|wrapped\/\d{4})$/.test(url.pathname) && !url.search.includes("refresh");
     if (!cacheable) return;
     e.respondWith(fetch(e.request).then((resp) => {
       if (resp.ok) {

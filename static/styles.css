@@ -708,3 +708,36 @@ body.wr-open .toast { z-index: 80; }
 .wr .btn.tonal { background: rgba(255, 255, 255, .12); color: #fff; box-shadow: none; }
 #wr-dl:not(:empty) { margin-top: 12px; }
 .wr-sk { height: 120px; opacity: .25; }
+
+/* Usage and limits */
+.meter { position: relative; height: 8px; border-radius: 4px; background: var(--surface-3); overflow: hidden; margin: 8px 0 6px; }
+.meter i { display: block; height: 100%; border-radius: 4px; background: var(--good); }
+.meter.warn i { background: var(--late); }
+.meter.stop i { background: var(--bad); }
+.use-row .meter { margin: 6px 0 2px; }
+.use-card h2 .chip { font: 600 13px/1.3 var(--ui); }
+.use-for { margin: -4px 0 10px; font-size: 14.5px; }
+.use-big { font-variant-numeric: tabular-nums; }
+.use-big b { font: 700 28px/1.1 var(--display); letter-spacing: .01em; }
+.use-card p { margin: 4px 0; }
+.use-over { color: var(--warn); font-weight: 500; }
+.use-said { display: flex; gap: 6px; align-items: flex-start; }
+.use-said .ic { color: var(--good); flex: none; margin-top: 2px; }
+.use-price { margin-top: 10px !important; }
+.use-ctl { margin-top: 12px; }
+.use-ctl .actions { margin-top: 4px; }
+.use-link a, .use-free a { color: var(--blue); white-space: nowrap; }
+.use-link .ic, .use-free a .ic { width: 14px; height: 14px; vertical-align: -2px; }
+.unit em.pre { min-width: 0; }
+.spark { display: flex; align-items: center; gap: 10px; margin: 6px 0; flex-wrap: wrap; }
+.spark svg { flex: none; fill: var(--line-2); max-width: 100%; }
+.spark svg rect.today { fill: var(--blue); }
+.spark-none { margin: 6px 0; }
+.use-list li.use-free { align-items: flex-start; }
+.use-free .dot { margin-top: 7px; }
+.use-free .t2 { margin-top: 2px; }
+.use-free .t2.use-n { color: var(--ink); }
+.use-free.warn .t2.use-n { color: var(--warn); }
+.use-free .chip { font-size: 11.5px; padding: 1px 6px; vertical-align: 1px; }
+.use-old { display: flex; gap: 6px; align-items: center; }
+.use-intro { margin: 14px 0 0; }
