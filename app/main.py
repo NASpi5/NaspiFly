@@ -484,6 +484,22 @@ async def _positions(trip: dict, lv: dict) -> dict:
     return out
 
 
+INBOUND_KEYS = ("ident", "status", "from_code", "from_city", "from_lat", "from_lon", "from_tz", "dep_sched", "dep_est",
+                "dep_act", "dep_off", "arr_sched", "arr_est", "arr_act", "arr_on_est", "arr_delay_now", "dep_delay_now",
+                "cancelled")
+# The same, in the order /pulse sends it: only what the map needs to draw it and say when it lands
+PULSE_INBOUND = ("ident", "from_code", "from_city", "from_lat", "from_lon", "from_tz", "dep_est", "dep_act", "dep_off",
+                 "arr_est", "arr_on_est", "arr_act", "arr_delay_now")
+
+
+def _inbound_out(trip: dict, lv: dict) -> dict | None:
+    """The flight bringing your plane, for the map: before take-off, and only one that really is coming."""
+    inb = lv.get("inbound") or {}
+    if lv.get("dep_act") or lv.get("cancelled") or not explain.inbound_coming(trip, inb) or inb.get("from_lat") is None:
+        return None
+    return {k: inb.get(k) for k in INBOUND_KEYS}
+
+
 @app.get("/api/trips/{tid}/map")
 async def trip_map(tid: int):
     """The flight on a map: both airports, the plane where it is (before take-off too: flying in to collect you),
@@ -499,12 +515,7 @@ async def trip_map(tid: int):
     plane = (plane_pos["lat"], plane_pos["lon"]) if plane_pos else (dest if lv.get("arr_act") else None)
     total = haversine_km(*origin, *dest) or 1
     progress = 1.0 if lv.get("arr_act") else (min(1.0, haversine_km(*origin, *plane) / total) if plane_pos else 0.0)
-    inb = lv.get("inbound") or {}
-    inbound = None
-    if not lv.get("dep_act") and not lv.get("cancelled") and explain.inbound_coming(trip, inb) and inb.get("from_lat") is not None:
-        inbound = {k: inb.get(k) for k in ("ident", "status", "from_code", "from_city", "from_lat", "from_lon", "from_tz",
-                                           "dep_sched", "dep_est", "dep_act", "dep_off", "arr_sched", "arr_est", "arr_act",
-                                           "arr_on_est", "arr_delay_now", "dep_delay_now", "cancelled")}
+    inbound = _inbound_out(trip, lv)
     times = {k: lv.get(k) for k in ("dep_sched", "dep_est", "dep_act", "dep_off", "dep_off_est", "arr_sched", "arr_est",
                                      "arr_act", "arr_on_est")}
     return {"map": livemap.render(origin, dest, plane), "airborne": airborne, "landed": bool(lv.get("arr_act")),
@@ -533,21 +544,25 @@ async def _explain(trip: dict, lv: dict | None) -> dict | None:
 @app.get("/api/trips/{tid}/pulse")
 async def trip_pulse(tid: int, request: Request):
     """Everything the in-flight view needs, in a few hundred bytes, for slow or metered Wi-Fi (on a plane):
-    status, times, the plane's position and the reason for a delay. Same answer again: 304 with no body."""
+    status, times, the plane's position and the reason for a delay. Same answer again: 304 with no body.
+    Before take-off it also brings the flight bringing your plane (j), so the map keeps showing it."""
     trip = _trip(tid)
     lv = live.get_cached(tid) or {}
     pos = {"plane": None, "inbound_plane": None}
-    if trip["kind"] == "flight" and lv.get("found") and trip.get("dep_lat") is not None and trip.get("arr_lat") is not None:
+    mapped = trip["kind"] == "flight" and trip.get("dep_lat") is not None and trip.get("arr_lat") is not None
+    if mapped and lv.get("found"):
         pos = await _positions(trip, lv)
     why = await _explain(trip, lv)
+    inb = _inbound_out(trip, lv) if mapped and lv.get("found") else None
 
-    def p(x):
+    def p(x):  # the last item credits whoever saw it (adsb.lol, adsb.fi, flightaware), or "estimate"
         return [x["lat"], x["lon"], x.get("heading"), x.get("alt_ft"), x.get("speed_kt"), x.get("at"),
-                1 if x.get("estimated") else 0] if x else None
+                1 if x.get("estimated") else 0, x.get("source")] if x else None
 
-    body = {"s": lv.get("status"), "c": 1 if lv.get("cancelled") else 0,
+    body = {"s": lv.get("status"), "n": 1 if lv.get("found") else 0, "e": lv.get("error"), "c": 1 if lv.get("cancelled") else 0,
             "t": [lv.get(k) for k in ("dep_sched", "dep_est", "dep_act", "dep_off", "arr_sched", "arr_est", "arr_act", "arr_on_est")],
             "g": lv.get("gate"), "b": lv.get("baggage"), "p": p(pos["plane"]), "i": p(pos["inbound_plane"]),
+            "j": [inb[k] for k in PULSE_INBOUND] if inb else None,
             "h": (why or {}).get("headline"), "r": [r["text"] for r in (why or {}).get("reasons", [])][:4],
             "f": lv.get("fetched_at")}
     import hashlib

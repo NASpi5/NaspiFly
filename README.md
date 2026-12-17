@@ -23,8 +23,9 @@ A private trip companion that runs on your own server and installs on your phone
 - **Maps that work offline**: drawn on your phone from land and country borders the app keeps, with no map
   tiles: drag, pinch, double-tap, full screen, tap a plane or an airport. In the air with no signal, the map
   and the progress panel keep going from the last times known.
-- **Plane Wi-Fi mode**: one tap on the live card and the trip updates every 5 minutes in a few hundred bytes
-  (nothing at all when nothing has changed), for slow or paid Wi-Fi on board.
+- **Plane Wi-Fi mode**: one tap on the live card and that flight updates every 5 minutes in a few hundred bytes
+  (nothing at all when nothing has changed), for slow or paid Wi-Fi on board. It is kept for that flight only,
+  and so are its last answers, so the trip reopens in the air from them even with no signal.
 - **Archive and a map of past trips**: every trip you take is kept with its real times and delays, from two
   hours after it arrives, and stays when you delete the trip. A map of every route you've taken, totals
   (flights, km, airports, countries), and older flights added by hand.

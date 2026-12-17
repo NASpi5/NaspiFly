@@ -1339,7 +1339,7 @@ def test_pulse_is_small_and_answers_304_when_unchanged(client, mock):
     r = client.get(f"/api/trips/{tid}/pulse")
     assert r.status_code == 200 and len(r.content) < 900
     body = r.json()
-    assert body["p"] and len(body["p"]) == 7 and body["t"][2]  # position, and the take-off time
+    assert body["p"] and len(body["p"]) == 8 and body["t"][2]  # position (and who saw it), and the take-off time
     again = client.get(f"/api/trips/{tid}/pulse", headers={"If-None-Match": r.headers["etag"]})
     assert again.status_code == 304 and not again.content
 

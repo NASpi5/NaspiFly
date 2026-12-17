@@ -553,6 +553,10 @@ details.add-place[open] > summary { color: var(--ink); }
 .pmap.full { position: fixed; inset: 0; z-index: 60; height: 100dvh; width: 100vw; }
 .pmap.full canvas { touch-action: none; }
 body.pmap-open { overflow: hidden; }
+/* Full screen goes over everything. The trip sheet's own stacking (z-index 5) would keep the map under the floating
+   Back, Edit and Refresh buttons, with Refresh right on top of "+": dropped while the map is open, and they hide. */
+body.pmap-open .sheet { z-index: auto; }
+body.pmap-open .float-btn, body.pmap-open .float-tools, body.pmap-open .topbar, body.pmap-open .fab { display: none; }
 .pmap-tools { position: absolute; top: 8px; right: 8px; display: flex; flex-direction: column; gap: 6px; }
 .pmap.full .pmap-tools { top: calc(10px + env(safe-area-inset-top)); right: calc(10px + env(safe-area-inset-right)); }
 .pmap-b { width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink);

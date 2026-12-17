@@ -14,6 +14,14 @@ self.addEventListener("activate", (e) => {
     .then(() => self.clients.claim()));
 });
 
+/* A kept answer handed over because the network failed: marked, so the page shows it as what was last seen and
+   never takes it for fresh news (a plane's position from an hour ago drawn as live). */
+function kept(resp) {
+  const headers = new Headers(resp.headers);
+  headers.set("X-Puntuale-Offline", "1");
+  return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers });
+}
+
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin) return;
@@ -47,7 +55,8 @@ self.addEventListener("fetch", (e) => {
         keep.then((ok) => { if (ok) caches.open(DATA).then((c) => c.put(e.request, copy)); });
       }
       return resp;
-    }).catch(() => caches.match(e.request).then((hit) => hit || new Response(JSON.stringify({ detail: "Offline" }), { status: 503, headers: { "Content-Type": "application/json" } }))));
+    }).catch(() => caches.match(e.request).then((hit) => (hit ? kept(hit)
+      : new Response(JSON.stringify({ detail: "Offline" }), { status: 503, headers: { "Content-Type": "application/json", "X-Puntuale-Offline": "1" } })))));
     return;
   }
   // "no-cache": ask the server every time, so the browser's own cache can't pair a new page with an old app.js

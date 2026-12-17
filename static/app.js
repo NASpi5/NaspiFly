@@ -12,13 +12,24 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const href = (u) => (/^https?:\/\//i.test(u || "") ? esc(u) : "#");
 const ic = (name, cls = "") => `<svg class="ic ${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 
+/* Is the server answering? Not the same as navigator.onLine: a plane's or an airport's Wi-Fi can be "online" and
+   answer nothing, and the Android WebView may never say it went offline. sw.js marks the copies it answers with
+   when the network fails (X-Puntuale-Offline), so they show what was last seen without passing for fresh news. */
+const net = { down: false };
+const keptCopies = new WeakSet();  // answers that came from the phone's offline copy, not the server
+const fromCopy = (d) => !!d && typeof d === "object" && keptCopies.has(d);
+const heard = (r) => { net.down = !!r.headers.get("X-Puntuale-Offline"); return !net.down; };
+
 async function api(path, opts = {}) {
   const o = { method: opts.method || "GET", headers: {} };
   if (opts.body !== undefined) { o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(opts.body); }
   if (opts.file) { o.headers["Content-Type"] = opts.file.type || "application/octet-stream"; o.body = opts.file; }
-  const r = await fetch("/api" + path, o);
+  let r;
+  try { r = await fetch("/api" + path, o); } catch (e) { net.down = true; throw e; }
+  const fresh = heard(r);
   let data = null;
   try { data = await r.json(); } catch (e) { /* empty body */ }
+  if (!fresh && data && typeof data === "object") keptCopies.add(data);
   if (!r.ok) {
     let msg = `HTTP ${r.status}`;
     if (data && data.detail) msg = typeof data.detail === "string" ? data.detail : data.detail.map((d) => d.msg).join("; ");
@@ -32,6 +43,7 @@ async function api(path, opts = {}) {
    Without: everything, photos included. */
 const archived = (path) => path.startsWith("/api/archive") || path.startsWith("/api/wrapped/");
 async function forgetCached(tripId) {
+  forgetFlight(tripId);
   if (!window.caches) return;
   if (tripId == null) { await caches.delete("puntuale-data-v1"); return; }
   const cache = await caches.open("puntuale-data-v1");
@@ -735,7 +747,8 @@ async function viewTrip(id) {
       <details class="sec fold" id="c-details"></details>
       <div id="ph-credit">${creditHtml(t.photo)}</div></div></div>`;
   flightMapInit(t);
-  if (t.state !== "past") renderLive({ live: t.live, in_window: t.state === "live" }, t);
+  // fm.lv: the newer of the trip's own copy and what Plane Wi-Fi mode last brought
+  if (t.state !== "past") renderLive({ live: fm.lv, in_window: t.state === "live", explain: fm.explain }, t);
   revealPhotos($("#trip"));
   if (!t.photo) fillPhotos([t]);
   renderReminders(t); renderChecklist(t); renderDetails(t); bindIssues(t);
@@ -746,7 +759,7 @@ async function viewTrip(id) {
       api(`/trips/${id}/stats${r}`).then(shown(renderPunct)).catch(shown((e) => { $("#c-punct").innerHTML = `<h2>How punctual it is</h2><div class="panel"><p class="err">${esc(e.message)}</p></div>`; })),
       api(`/trips/${id}/routes${r}`).then(shown((d) => renderRoutes(d, t))).catch(shown((e) => { $("#c-routes").innerHTML = fold(onwardTitle(t), "Couldn't load routes", `<div class="panel"><p class="err">${esc(e.message)}</p></div>`); })),
       // opening a trip offline is normal and the status box says when it was last updated; a refresh you asked for reports its failure
-      t.state !== "past" && (lowData() && t.kind === "flight" && t.state === "live" ? pulse(t, refresh) :
+      t.state !== "past" && (lowData(t) && t.state === "live" ? pulse(t, refresh) :
         api(`/trips/${id}/live${r}`).then(shown((d) => renderLive(d, t))).catch(shown((e) => { if (refresh) toast(`Live status not refreshed: ${e.message}`); }))),
     ]);
   };
@@ -759,8 +772,8 @@ async function viewTrip(id) {
   });
   if (t.state === "live") {
     // Plane Wi-Fi mode: a few hundred bytes every 5 minutes instead of the full status every minute.
-    state.timers.push(setInterval(() => { if (!(lowData() && t.kind === "flight")) api(`/trips/${id}/live`).then(shown((d) => renderLive(d, t))).catch(() => {}); }, 60000));
-    state.timers.push(setInterval(() => { if (lowData() && t.kind === "flight" && navigator.onLine) pulse(t); }, 300000));
+    state.timers.push(setInterval(() => { if (!lowData(t)) api(`/trips/${id}/live`).then(shown((d) => renderLive(d, t))).catch(() => {}); }, 60000));
+    state.timers.push(setInterval(() => { if (lowData(t) && navigator.onLine) pulse(t); }, 300000));
   }
   if (t.kind === "flight" && t.state !== "past") state.timers.push(setInterval(() => drawFlight(), 15000));  // the expected position moves on, signal or not
 }
@@ -852,7 +865,10 @@ function trackLink(t, url) {
 function renderLive(d, t) {
   const el = $("#c-live");
   if (!el) return;
-  const l = d.live;
+  const flight = t.kind === "flight";
+  let l = d.live, ex = d.explain;
+  // The phone's offline copy of /live can be older than what Plane Wi-Fi mode last brought: the newer one stays
+  if (flight && fm.t === t && fm.lv && newer(fm.lv, l)) { l = fm.lv; ex = fm.explain; }
   if (!d.in_window && !(l && l.found)) {
     const u = t.track_url && TRACK_LABEL[t.kind] ? `<a href="${href(t.track_url)}" target="_blank" rel="noopener noreferrer">${TRACK_LABEL[t.kind]}</a>` : "";
     el.innerHTML = `<p class="live-note">Live updates start ${LIVE_LEAD[t.kind]} before departure.${u ? ` ${u}` : ""}</p>`;
@@ -864,7 +880,6 @@ function renderLive(d, t) {
       <div class="live-links">${trackLink(t, url)}</div>`;
     return;
   }
-  const flight = t.kind === "flight";
   const st = liveStatus(l, t.kind) || { tone: "neutral", text: l.status || "No live data yet" };
   const spot = flight ? l.gate : l.platform;
   const dep = l.dep_act || l.dep_est, arr = l.arr_act || l.arr_est;
@@ -877,7 +892,6 @@ function renderLive(d, t) {
   const SOURCE = { flightaware: "FlightAware", aerodatabox: "AeroDataBox", ldb: "National Rail", rfi: "RFI station boards", transitous: "Transitous" };
   const said = `Live${l.source ? ` from ${SOURCE[l.source] || l.source}` : ""}`;
   const src = l.fetched_at ? `updated ${fTime(l.fetched_at)}` : "";
-  const ex = d.explain;
   const why = ex && (ex.reasons || []).length ? `<div class="why">${ex.headline ? `<p class="why-h">${esc(ex.headline)}</p>` : ""}
       <ul>${ex.reasons.map((r) => `<li class="${esc(r.tone)}">${esc(r.text)}</li>`).join("")}</ul></div>` : "";
   el.innerHTML = `<div class="status ${st.tone}" aria-live="polite">
@@ -885,11 +899,12 @@ function renderLive(d, t) {
       <div class="s-spot">${spot ? `<b>${esc(spot)}</b><span>${flight ? "Gate" : "Platform"}${l.platform_changed ? ", changed" : ""}</span>` : ""}</div>
       ${cells.length ? `<div class="status-grid">${cells.join("")}</div>` : ""}</div>
     ${why || (l.reason ? `<p class="note">${esc(l.reason)}</p>` : "")}${l.error ? `<p class="err">${esc(l.error)}</p>` : ""}
-    <div class="live-links">${trackLink(t, url)}${flight ? lowDataBtn() : ""}</div>`;
+    <div class="live-links">${trackLink(t, url)}${flight ? lowDataBtn(t) : ""}</div>`;
   bindLowData(t);
   if (flight) {
-    fm.lv = l; fm.lvAt = Date.now();
-    if (l.found && !lowData()) loadMap(t); else drawFlight();
+    fm.lv = l; fm.explain = ex || null;
+    // Plane Wi-Fi mode: the whole map once, while still on the ground; /pulse brings the rest in a few hundred bytes
+    if (l.found && (!lowData(t) || (!fm.mNet && !l.dep_act))) loadMap(t); else drawFlight();
   }
 }
 
@@ -897,14 +912,56 @@ function renderLive(d, t) {
    The phone draws it (map.js) from land and borders it keeps offline. Before take-off it shows your plane
    wherever it is, often flying in to collect you; in the air, where it is, or where it should be by now when
    there is no signal (worked out from the last times the app had), so the map keeps moving at 10,000 m. */
-const LOWDATA_KEY = "puntuale-lowdata";
-const lowData = () => { try { return localStorage.getItem(LOWDATA_KEY) === "1"; } catch (e) { return false; } };
-const fm = { t: null, lv: null, lvAt: 0, m: null, mAt: 0, map: null, tag: null, explain: null };
+const fm = { t: null, lv: null, m: null, mAt: 0, mNet: false, mSeen: false, map: null, tag: null, explain: null };
 const mapAsked = new Set();  // trips whose map is on its way: a second ask would buy a second position
+const ts = (x) => (x ? new Date(x).getTime() || 0 : 0);
+const newer = (a, b) => ts(a && a.fetched_at) > ts(b && b.fetched_at);
+// The free plane-position feeds, credited (with the link they ask for) whenever they are the one that saw it
+const ADSB_FEEDS = { "adsb.lol": "https://adsb.lol/", "adsb.fi": "https://adsb.fi/" };
+
+/* Plane Wi-Fi mode is for one flight: switched on for this trip only. Its last answers are kept on the phone too,
+   so a page reopened in the air with no signal starts from them, not from what it knew at the gate. */
+const LOWDATA = "puntuale-lowdata-", PULSE = "puntuale-pulse-";
+const flightStore = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode, or full */ } },
+  del(k) { try { localStorage.removeItem(k); } catch (e) { /* storage blocked */ } },
+};
+const lowData = (t) => !!t && t.kind === "flight" && t.state !== "past" && !!flightStore.get(LOWDATA + t.id);
+function savedPulse(t) { try { return JSON.parse(flightStore.get(PULSE + t.id)) || null; } catch (e) { return null; } }
+function savePulse(t) {
+  const m = fm.m || {};
+  flightStore.set(PULSE + t.id, JSON.stringify({ saved: Date.now(), lv: fm.lv, explain: fm.explain,
+    m: { position: m.position, inbound_position: m.inbound_position, inbound: m.inbound, fetched_at: m.fetched_at } }));
+}
+/* A trip deleted (or every trip, with no id): its mode and kept answers go too. */
+function forgetFlight(tripId) {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i) || "";
+      if (tripId == null ? k.startsWith(LOWDATA) || k.startsWith(PULSE) : k === LOWDATA + tripId || k === PULSE + tripId) localStorage.removeItem(k);
+    }
+  } catch (e) { /* storage blocked */ }
+}
+(function pruneFlights() {
+  flightStore.del("puntuale-lowdata");  // the old switch, one for every flight at once
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i) || "";
+      if (!k.startsWith(LOWDATA) && !k.startsWith(PULSE)) continue;
+      let at = 0;
+      try { const v = localStorage.getItem(k); at = k.startsWith(LOWDATA) ? +v : JSON.parse(v).saved; } catch (e) { /* unreadable: goes */ }
+      if (!(Date.now() - at < 3 * 86400000)) localStorage.removeItem(k);
+    }
+  } catch (e) { /* storage blocked */ }
+})();
 
 function flightMapInit(t) {
   if (fm.map) { fm.map.destroy(); fm.map = null; }
-  Object.assign(fm, { t, lv: t.live || null, lvAt: 0, m: null, mAt: 0, tag: null });
+  Object.assign(fm, { t, lv: t.live || null, m: null, mAt: 0, mNet: false, mSeen: false, tag: null, explain: null });
+  if (t.state === "past") forgetFlight(t.id);
+  const last = t.kind === "flight" && t.state !== "past" ? savedPulse(t) : null;
+  if (last && last.lv && newer(last.lv, fm.lv)) Object.assign(fm, { lv: last.lv, explain: last.explain || null, m: last.m || null });
   const box = $("#c-map");
   if (!box || t.kind !== "flight" || t.dep_lat == null || t.arr_lat == null || typeof PMap === "undefined") return;
   box.innerHTML = `<div class="mapcard"><div class="pmap-box"></div><div id="c-fly"></div><p class="src" id="map-note"></p></div>`;
@@ -917,47 +974,64 @@ async function loadMap(t) {
   mapAsked.add(t.id);
   const here = stillHere();
   let m;
-  try { m = await api(`/trips/${t.id}/map`); } catch (e) { return; } finally { mapAsked.delete(t.id); }
+  try { m = await api(`/trips/${t.id}/map`); } catch (e) { if (here()) drawFlight(); return; } finally { mapAsked.delete(t.id); }
   if (!here() || !m.map) return;
-  fm.m = m; fm.mAt = Date.now();
-  drawFlight();
+  const copy = fromCopy(m);  // the phone's offline copy: what was last seen, never live news
+  if (copy && fm.m && ts(fm.m.fetched_at) > ts(m.fetched_at)) { drawFlight(); return; }
+  const first = !fm.mSeen;  // the first map: it may bring the plane coming to collect you, far off the route
+  fm.m = m; fm.mSeen = true;
+  if (!copy) { fm.mAt = Date.now(); fm.mNet = true; }
+  drawFlight(first);
 }
 
 /* Plane Wi-Fi mode: everything in one small answer (/pulse), only when it changed. */
+const PULSE_TIMES = ["dep_sched", "dep_est", "dep_act", "dep_off", "arr_sched", "arr_est", "arr_act", "arr_on_est"];
+const PULSE_INBOUND = ["ident", "from_code", "from_city", "from_lat", "from_lon", "from_tz", "dep_est", "dep_act", "dep_off",
+  "arr_est", "arr_on_est", "arr_act", "arr_delay_now"];
 async function pulse(t, loud) {
   const here = stillHere();
+  let r;
+  try { r = await fetch(`/api/trips/${t.id}/pulse`, { headers: fm.tag ? { "If-None-Match": fm.tag } : {}, cache: "no-store" }); }
+  catch (e) { net.down = true; if (here()) drawFlight(); if (loud) toast("Not refreshed: no signal"); return; }
   try {
-    const r = await fetch(`/api/trips/${t.id}/pulse`, { headers: fm.tag ? { "If-None-Match": fm.tag } : {}, cache: "no-store" });
+    heard(r);
     if (!here()) return;
-    if (r.status === 304) { fm.lvAt = fm.mAt = Date.now(); drawFlight(); if (loud) toast("No change"); return; }
+    if (r.status === 304) { fm.mAt = Date.now(); drawFlight(); if (loud) toast("No change"); return; }
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     fm.tag = r.headers.get("ETag");
     const p = await r.json();
     if (!here()) return;
-    const k = ["dep_sched", "dep_est", "dep_act", "dep_off", "arr_sched", "arr_est", "arr_act", "arr_on_est"];
-    const lv = { ...(fm.lv || {}), found: true, status: p.s, cancelled: !!p.c, gate: p.g, baggage: p.b, fetched_at: p.f };
-    k.forEach((key, i) => { lv[key] = p.t[i]; });
+    // Only what this answer says: whether the flight is found, and an error, aren't carried over from an older one
+    const lv = { ...(fm.lv || {}), error: null, reason: null, unknown_delay: null,
+      found: !!p.n, status: p.s, cancelled: !!p.c, gate: p.g, baggage: p.b, fetched_at: p.f };
+    if (p.e) lv.error = p.e;
+    PULSE_TIMES.forEach((key, i) => { lv[key] = p.t[i]; });
     const sched = new Date(lv.dep_sched || t.sched_dep), est = lv.dep_act || lv.dep_est;
-    lv.dep_delay_now = est ? Math.round((new Date(est) - sched) / 60000) : lv.dep_delay_now;
-    if (lv.arr_sched && (lv.arr_act || lv.arr_est)) lv.arr_delay_now = Math.round((new Date(lv.arr_act || lv.arr_est) - new Date(lv.arr_sched)) / 60000);
-    const pos = (a, src) => (a ? { lat: a[0], lon: a[1], heading: a[2], alt_ft: a[3], speed_kt: a[4], at: a[5], estimated: !!a[6], source: a[6] ? "estimate" : src } : null);
-    fm.m = { ...(fm.m || {}), position: pos(p.p, "radar"), inbound_position: pos(p.i, "radar"), airborne: !!(lv.dep_act && !lv.arr_act) };
+    lv.dep_delay_now = est ? Math.round((new Date(est) - sched) / 60000) : lv.found ? lv.dep_delay_now : null;
+    lv.arr_delay_now = lv.arr_sched && (lv.arr_act || lv.arr_est) ? Math.round((new Date(lv.arr_act || lv.arr_est) - new Date(lv.arr_sched)) / 60000)
+      : lv.found ? lv.arr_delay_now : null;
+    const pos = (a) => (a ? { lat: a[0], lon: a[1], heading: a[2], alt_ft: a[3], speed_kt: a[4], at: a[5], estimated: !!a[6],
+      source: a[7] || (a[6] ? "estimate" : null) } : null);
+    const inbound = p.j ? Object.fromEntries(PULSE_INBOUND.map((key, i) => [key, p.j[i]])) : null;
+    fm.m = { ...(fm.m || {}), position: pos(p.p), inbound_position: pos(p.i), inbound, error: null, fetched_at: p.f };
     fm.mAt = Date.now();
     renderLive({ live: lv, in_window: true, explain: { headline: p.h, reasons: (p.r || []).map((text) => ({ text, tone: "warn" })) } }, t);
+    savePulse(t);
   } catch (e) { if (loud) toast(`Not refreshed: ${e.message}`); }
 }
 
-const lowDataBtn = () => `<button type="button" class="btn text lowdata" aria-pressed="${lowData()}">${ic("gps", "sm")} Plane Wi‑Fi mode${lowData() ? ": on" : ""}</button>`;
+const lowDataLabel = (on) => `${ic("gps", "sm")} Plane Wi‑Fi mode${on ? ": on" : ""}`;
+const lowDataBtn = (t) => `<button type="button" class="btn text lowdata" aria-pressed="${lowData(t)}">${lowDataLabel(lowData(t))}</button>`;
 function bindLowData(t) {
   const b = $("#c-live .lowdata");
   if (!b) return;
-  b.title = "Updates every 5 minutes in a few hundred bytes. Without signal the map keeps going from the last times.";
+  b.title = "For this flight: updates every 5 minutes in a few hundred bytes. Without signal the map keeps going from the last times.";
   b.addEventListener("click", () => {
-    const on = !lowData();
-    try { localStorage.setItem(LOWDATA_KEY, on ? "1" : "0"); } catch (e) { /* private mode */ }
-    toast(on ? "Plane Wi-Fi mode: small updates every 5 minutes" : "Plane Wi-Fi mode off");
+    const on = !lowData(t);
+    if (on) flightStore.set(LOWDATA + t.id, String(Date.now())); else flightStore.del(LOWDATA + t.id);
+    toast(on ? "Plane Wi-Fi mode for this flight: small updates every 5 minutes" : "Plane Wi-Fi mode off");
     b.setAttribute("aria-pressed", String(on));
-    b.innerHTML = `${ic("gps", "sm")} Plane Wi‑Fi mode${on ? ": on" : ""}`;
+    b.innerHTML = lowDataLabel(on);
     if (on && navigator.onLine) pulse(t); else if (!on) loadMap(t);
   });
 }
@@ -971,7 +1045,13 @@ function flightNow(t, lv, now = Date.now()) {
   const offPlan = off || ms(l.dep_off_est) || depPlan + 15 * 60000;
   const arrIn = ms(l.arr_act) || ms(l.arr_est) || ms(t.sched_arr) || depPlan + 2 * 3600000;
   const on = ms(l.arr_on_est) && ms(l.arr_on_est) > offPlan ? ms(l.arr_on_est) : arrIn - 8 * 60000;
-  const phase = l.arr_act || now >= arrIn ? "landed" : off && now >= off ? "air" : now >= offPlan ? "air?" : "ground";
+  // With no time it left, guess it has gone ("air?") only when the app can't know better: no signal, or nothing new
+  // from the server for longer than its polls take (10 minutes until half an hour after departure, then 20; 30 on
+  // AeroDataBox). Fresh news with no take-off time means it hasn't left: late, or still at the gate.
+  const poll = l.source === "aerodatabox" ? 30 : now <= ms(l.dep_sched || t.sched_dep) + 30 * 60000 ? 10 : 20;
+  const stale = !l.found || !navigator.onLine || net.down || !l.fetched_at || now - ms(l.fetched_at) > (poll + 5) * 60000;
+  const phase = l.cancelled ? "ground" : l.arr_act ? "landed" : off ? (now >= arrIn ? "landed" : now >= off ? "air" : "ground")
+    : !stale ? "ground" : now >= arrIn ? "landed" : now >= offPlan ? "air?" : "ground";
   const frac = phase === "landed" ? 1 : phase === "ground" ? 0 : Math.max(0, Math.min(1, (now - offPlan) / Math.max(1, on - offPlan)));
   const a = [t.dep_lat, t.dep_lon], b = [t.arr_lat, t.arr_lon];
   const [lat, lon] = PMap.along(a, b, Math.min(frac, 0.995));
@@ -985,41 +1065,56 @@ function drawFlight(refit) {
   const now = Date.now();
   const dep = { lat: t.dep_lat, lon: t.dep_lon }, arr = { lat: t.arr_lat, lon: t.arr_lon };
   const est = flightNow(t, lv, now);
-  const live = navigator.onLine && fm.mAt && now - fm.mAt < 6 * 60000;
-  const radar = (p) => p && !p.estimated && (!p.at || now - new Date(p.at) < 10 * 60000);
+  const signal = navigator.onLine && !net.down;
+  // the map came from the server a moment ago (not from the phone's offline copy)
+  const live = signal && fm.mAt && now - fm.mAt < 6 * 60000;
+  // a real sighting, under 10 minutes old by its own clock (or, with none, in a map that has just come)
+  const seen = (p) => !!p && !p.estimated && (p.at ? now - new Date(p.at) < 10 * 60000 : !!live);
   // Credit whoever saw the plane: the ADS-B feed that answered (adsb.lol, adsb.fi), or FlightAware
-  const seenBy = (p) => (/^adsb/.test(p.source || "") ? `ADS-B receivers (${p.source === "adsb" ? "adsb.lol" : p.source})`
-    : p.source === "flightaware" ? "FlightAware" : "live tracking");
+  const seenBy = (p) => {
+    const feed = p.source === "adsb" ? "adsb.lol" : p.source;  // older answers said only "adsb"
+    return ADSB_FEEDS[feed] ? `ADS-B receivers (<a href="${ADSB_FEEDS[feed]}" target="_blank" rel="noopener noreferrer">${feed}</a>)`
+      : p.source === "flightaware" ? "FlightAware" : "live tracking";
+  };
+  const at = (p) => (p.at ? ` at ${fTime(p.at)}` : "");
   const airports = [
     { ...dep, code: t.dep_code, info: `<b>${esc(t.dep_name || t.dep_code)}</b><br>Leaves ${fTime(lv.dep_act || lv.dep_est || t.sched_dep, t.dep_tz)}` },
     { ...arr, code: t.arr_code, info: `<b>${esc(t.arr_name || t.arr_code)}</b><br>${lv.arr_act ? "Landed" : "Due"} ${fTime(lv.arr_act || lv.arr_est || t.sched_arr, t.arr_tz)}` },
   ];
   const routes = [{ a: [dep.lat, dep.lon], b: [arr.lat, arr.lon], dash: true, colour: "muted", width: 1.6 }];
   const planes = [], fit = [[dep.lat, dep.lon], [arr.lat, arr.lon]];
-  let note = "";
+  let note = "";  // HTML: anything from a provider goes through esc()
   const plane = (p, colour, label, info, ghost) => planes.push({ lat: p.lat, lon: p.lon, heading: p.heading, colour, label, info, ghost });
   const altSpeed = (p) => [p.alt_ft ? `${Math.round(p.alt_ft).toLocaleString("en-GB")} ft` : "", p.speed_kt ? `${Math.round(p.speed_kt * 1.852)} km/h` : ""].filter(Boolean).join(" · ");
   const ac = [lv.aircraft_type, lv.registration].filter(Boolean).join(" ");
-  if (est.phase === "air" || est.phase === "air?" || (lv.dep_act && !lv.arr_act)) {
-    const p = radar(m.position) && live ? m.position : { lat: est.lat, lon: est.lon, heading: est.heading };
+  if (lv.cancelled) {
+    note = "Cancelled: there is no plane to show.";
+  } else if (est.phase === "air" || est.phase === "air?" || (lv.dep_act && !lv.arr_act)) {
+    const p = seen(m.position) ? m.position : { lat: est.lat, lon: est.lon, heading: est.heading };
     const ghost = p !== m.position;
-    routes.push({ a: [dep.lat, dep.lon], b: [p.lat, p.lon], colour: "blue", width: 3 });
-    plane(p, "blue", "", `<b>${esc(t.code || "Your flight")}</b>${ac ? ` · ${esc(ac)}` : ""}<br>${ghost ? "Where it should be now" : esc(altSpeed(p) || "Live position")}`, ghost);
-    note = ghost ? (navigator.onLine ? "Position worked out from the take-off and landing times." : "No signal: position worked out from the last times the app had. It keeps moving.")
-      : `Position from ${seenBy(m.position)}${m.position.at ? ` at ${fTime(m.position.at)}` : ""}.`;
+    // FlightAware's departure time is the gate's: until take-off (or 12 minutes on) the plane is taxiing
+    const taxi = ghost && est.phase === "ground" && lv.source === "flightaware";
+    if (!taxi) routes.push({ a: [dep.lat, dep.lon], b: [p.lat, p.lon], colour: "blue", width: 3 });
+    plane(p, "blue", "", `<b>${esc(t.code || "Your flight")}</b>${ac ? ` · ${esc(ac)}` : ""}<br>${taxi ? "Taxiing to the runway" : ghost ? "Where it should be now" : esc(altSpeed(p) || "Live position")}`, ghost && !taxi);
+    note = taxi ? `Left the gate at ${fTime(lv.dep_act, t.dep_tz)}: taxiing to the runway.`
+      : !ghost ? `Position from ${seenBy(p)}${at(p)}.`
+        : !signal ? "No signal: position worked out from the last times the app had. It keeps moving."
+          : est.phase === "air?" ? "No take-off time yet: where it should be if it left as expected."
+            : "Position worked out from the take-off and landing times.";
   } else if (lv.arr_act || est.phase === "landed") {
     routes.push({ a: [dep.lat, dep.lon], b: [arr.lat, arr.lon], colour: "blue", width: 3 });
     note = lv.arr_act ? `Landed at ${fTime(lv.arr_act, t.arr_tz)}.` : "Should have landed by now.";
   } else {
     const inb = m.inbound;
     const ip = m.inbound_position;
-    if (inb && inb.from_lat != null && !inb.arr_act) {
-      const from = [inb.from_lat, inb.from_lon];
-      airports.push({ lat: inb.from_lat, lon: inb.from_lon, code: inb.from_code, r: 3.5, colour: "muted", info: `<b>${esc(inb.from_city || inb.from_code)}</b><br>Where your plane is coming from` });
+    if (inb && inb.from_lat != null && !inb.arr_act && !inb.cancelled && !inb.diverted) {
+      const from = [inb.from_lat, inb.from_lon], where = esc(inb.from_city || inb.from_code);
+      airports.push({ lat: inb.from_lat, lon: inb.from_lon, code: inb.from_code, r: 3.5, colour: "muted", info: `<b>${where}</b><br>Where your plane is coming from` });
       routes.push({ a: from, b: [dep.lat, dep.lon], dash: true, colour: "late", width: 1.6, alpha: 0.9 });
       fit.push(from);
-      let p = ip;
-      if ((!p || !live) && inb.dep_act) {  // no fresh sighting: where the incoming flight should be by now
+      // a fresh sighting, else (once it has left) where the incoming flight should be by now
+      let p = seen(ip) ? ip : null;
+      if (!p && inb.dep_act) {
         const tOff = new Date(inb.dep_off || inb.dep_act).getTime() + (inb.dep_off ? 0 : 12 * 60000);
         const tOn = new Date(inb.arr_on_est || inb.arr_est).getTime();
         const f = tOn > tOff ? Math.max(0, Math.min(0.995, (now - tOff) / (tOn - tOff))) : 0;
@@ -1030,37 +1125,37 @@ function drawFlight(refit) {
       const lateBy = inb.arr_delay_now >= 5 ? `, ${Math.round(inb.arr_delay_now)} min late` : "";
       if (p) {
         if (inb.dep_act) routes.push({ a: from, b: [p.lat, p.lon], colour: "late", width: 2.6 });
-        plane(p, "late", "Your plane", `<b>Your plane${ac ? ` (${esc(ac)})` : ""}</b><br>${esc(inb.ident || "")} from ${esc(inb.from_city || inb.from_code)}${lands ? `, lands ${lands}${esc(lateBy)}` : ""}${!p.estimated && altSpeed(p) ? `<br>${esc(altSpeed(p))}` : ""}`, !!p.estimated);
+        plane(p, "late", "Your plane", `<b>Your plane${ac ? ` (${esc(ac)})` : ""}</b><br>${esc(inb.ident || "")} from ${where}${lands ? `, lands ${lands}${esc(lateBy)}` : ""}${!p.estimated && altSpeed(p) ? `<br>${esc(altSpeed(p))}` : ""}`, !!p.estimated);
         fit.push([p.lat, p.lon]);
       }
-      note = !inb.dep_act ? `Your plane is still in ${inb.from_city || inb.from_code}: it flies here as ${inb.ident || "its previous flight"}${inb.dep_est ? `, leaving at ${fTime(inb.dep_est, inb.from_tz || t.dep_tz)}` : ""}.`
-        : p && !p.estimated ? `Your plane, live from ${seenBy(ip)}${ip.at ? ` at ${fTime(ip.at)}` : ""}: on its way from ${inb.from_city || inb.from_code}${lands ? `, landing ${lands}` : ""}.`
-          : `Your plane is on its way from ${inb.from_city || inb.from_code} (position estimated)${lands ? `, landing ${lands}` : ""}.`;
-    } else if (ip && live && radar(ip)) {
+      note = !inb.dep_act ? `Your plane is still in ${where}: it flies here as ${esc(inb.ident || "its previous flight")}${inb.dep_est ? `, leaving at ${fTime(inb.dep_est, inb.from_tz || t.dep_tz)}` : ""}.`
+        : p && !p.estimated ? `Your plane, live from ${seenBy(p)}${at(p)}: on its way from ${where}${lands ? `, landing ${lands}` : ""}.`
+          : `Your plane is on its way from ${where} (position estimated)${lands ? `, landing ${lands}` : ""}.`;
+    } else if (seen(ip)) {
       plane(ip, "late", "Your plane", `<b>Your plane${ac ? ` (${esc(ac)})` : ""}</b><br>${ip.on_ground ? "On the ground" : esc(altSpeed(ip))}`, false);
       if (PMap.kmBetween([ip.lat, ip.lon], [dep.lat, dep.lon]) > 3) fit.push([ip.lat, ip.lon]);
-      note = inb && inb.arr_act ? `Your plane landed here at ${fTime(inb.arr_act, t.dep_tz)}.` : "Your plane, where ADS-B receivers last saw it.";
+      note = inb && inb.arr_act ? `Your plane landed here at ${fTime(inb.arr_act, t.dep_tz)}.` : `Your plane, where ${seenBy(ip)} last saw it${at(ip)}.`;
     } else if (inb && inb.arr_act) {
-      note = `Your plane is here: it landed from ${inb.from_city || inb.from_code} at ${fTime(inb.arr_act, t.dep_tz)}.`;
+      note = `Your plane is here: it landed from ${esc(inb.from_city || inb.from_code)} at ${fTime(inb.arr_act, t.dep_tz)}.`;
     } else {
       note = t.state === "live" ? "The map shows your plane once the airline names it, usually a few hours before departure." : "";
     }
   }
   fm.map.set({ airports, routes, planes, fit }, refit);
   const nb = $("#map-note");
-  if (nb) nb.textContent = note + (m.error ? ` ${m.error}` : "");
-  renderFly(t, lv, est, live);
+  if (nb) nb.innerHTML = note + (m.error ? ` ${esc(m.error)}` : "");
+  renderFly(t, lv, est, live, signal);
 }
 
 /* In the air: how far, how long to go, and when you land, ticking on with or without signal. */
-function renderFly(t, lv, est, live) {
+function renderFly(t, lv, est, live, signal) {
   const el = $("#c-fly");
   if (!el) return;
   if (!(est.phase === "air" || est.phase === "air?") || lv.cancelled) { el.innerHTML = ""; return; }
   const left = Math.max(0, Math.round((est.on - Date.now()) / 60000));
   const pct = Math.round(est.frac * 100);
   const lastAt = lv.fetched_at ? fTime(lv.fetched_at) : "";
-  const src = live ? "" : `<p class="src">${navigator.onLine ? "Expected" : "No signal: expected"} from the last update${lastAt ? ` (${lastAt})` : ""}. Landing is ${est.phase === "air?" ? "assumed from the timetable" : "worked out from the take-off time"}.</p>`;
+  const src = live ? "" : `<p class="src">${signal ? "Expected" : "No signal: expected"} from the last update${lastAt ? ` (${lastAt})` : ""}. Landing is ${est.phase === "air?" ? "assumed from the timetable" : "worked out from the take-off time"}.</p>`;
   el.innerHTML = `<div class="fly">
     <div class="fly-bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Flight progress"><i style="width:${pct}%"></i><span style="left:${pct}%">${ic("plane", "sm")}</span></div>
     <div class="map-stats"><div><b>${left >= 60 ? `${Math.floor(left / 60)} h ${String(left % 60).padStart(2, "0")}` : `${left} min`}</b><span>to landing</span></div>

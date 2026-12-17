@@ -3,6 +3,9 @@
     package="app.puntuale">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Lets the page know when the phone goes offline (in the air), so the map says "No signal" instead of
+         waiting on answers that won't come. Nothing is asked: it only reads whether there is a connection. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Only for "Use my location" when you save a place; asked the first time you tap it. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />

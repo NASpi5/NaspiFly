@@ -24,22 +24,36 @@ const PMap = (() => {
     return geoWait;
   }
 
+  /* The source has already cut and joined shapes at 180° (Chukotka, Wrangel Island, Fiji, Antarctica), so a ring
+     can step from +180 to -180 and back. Drawn as it is, each step is a line right across the map and the pair
+     paints a band of wrong land and sea. Each ring is kept continuous instead (Chukotka goes on past x = 1 and is
+     drawn again on the left), and a ring that goes all the way round (Antarctica) is closed through the pole. */
   function build(g) {
     const q = g.q || 100;
+    let x0 = 0, x1 = 1;
     const toPath = (lines, close) => {
       const p = new Path2D();
       for (const a of lines) {
-        let lon = 0, lat = 0;
+        let lon = 0, lat = 0, shift = 0, prev = null, first = null;
         for (let i = 0; i < a.length; i += 2) {
           lon += a[i]; lat += a[i + 1];
-          const x = X(lon / q), y = Y(lat / q);
-          if (i) p.lineTo(x, y); else p.moveTo(x, y);
+          let L = lon / q + shift;
+          if (prev != null && L - prev > 180) { shift -= 360; L -= 360; } else if (prev != null && L - prev < -180) { shift += 360; L += 360; }
+          prev = L;
+          const x = X(L), y = Y(lat / q);
+          x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+          if (i) p.lineTo(x, y); else { p.moveTo(x, y); first = L; }
+        }
+        if (close && prev != null && Math.abs(prev - first) > 180) {  // round the world: down to the pole and back
+          const pole = Y(lat < 0 ? -90 : 90);
+          p.lineTo(X(prev), pole); p.lineTo(X(first), pole);
         }
         if (close) p.closePath();
       }
       return p;
     };
-    return { land: toPath(g.land, true), borders: toPath(g.borders, false) };
+    const land = toPath(g.land, true), borders = toPath(g.borders, false);
+    return { land, borders, x0, x1 };
   }
 
   /* ---- great circles, in projected units with longitudes kept continuous (across 180°) ---- */
@@ -111,6 +125,21 @@ const PMap = (() => {
     };
     const toScreen = (x, y) => [(x - view.x) * view.s + W / 2, (y - view.y) * view.s + H / 2];
     const toWorld = (sx, sy) => [(sx - W / 2) / view.s + view.x, (sy - H / 2) / view.s + view.y];
+    /* The copies of the world (k = whole turns) that put something lying between x0 and x1 on screen: the map
+       wraps round, and shapes and routes crossing 180° reach past 0 or 1. */
+    const copiesFor = (x0 = 0, x1 = 1) => {
+      const [wx0] = toWorld(0, 0), [wx1] = toWorld(W, 0), ks = [];
+      for (let k = Math.ceil(wx0 - x1); k <= Math.floor(wx1 - x0); k++) ks.push(k);
+      return ks;
+    };
+    const span = (pr) => pr.reduce(([a, b], [x]) => [Math.min(a, x), Math.max(b, x)], [Infinity, -Infinity]);
+    /* On screen now, in any copy of the world (a little in from the edges). */
+    const onScreen = ([lat, lon]) => {
+      const sy = (Y(lat) - view.y) * view.s + H / 2;
+      const dx = ((((X(lon) - view.x) % 1) + 1.5) % 1) - 0.5;
+      return sy > 8 && sy < H - 8 && Math.abs(dx) * view.s < W / 2 - 8;
+    };
+    let touched = false;  // moved or zoomed by hand: new data no longer moves the view
 
     function fit(points = data.fit, pad = 0.25) {
       if (!W) return;
@@ -120,6 +149,7 @@ const PMap = (() => {
       const bw = Math.max(x1 - x0, 0.004), bh = Math.max(y1 - y0, 0.004);
       view = { x: (x0 + x1) / 2, y: (y0 + y1) / 2, s: Math.min(W / (bw * (1 + 2 * pad)), H / (bh * (1 + 2 * pad))) };
       clampView();
+      touched = false;
       draw();
     }
 
@@ -145,23 +175,25 @@ const PMap = (() => {
       readColours();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.fillStyle = css["map-sea"]; ctx.fillRect(0, 0, W, H);
-      const [wx0] = toWorld(0, 0), [wx1] = toWorld(W, 0);
-      const copies = [];
-      for (let k = Math.floor(wx0); k <= Math.floor(wx1); k++) copies.push(k);
+      const copies = copiesFor();
       if (geo) {
-        for (const k of copies) {
+        // Dashes are built afresh on every frame, and there are more of them the closer you zoom: past a city's
+        // worth of zoom the borders are drawn as fainter solid lines, so panning stays smooth.
+        const dashed = view.s < 1 << 14;
+        for (const k of copiesFor(geo.x0, geo.x1)) {
           ctx.setTransform(dpr * view.s, 0, 0, dpr * view.s, dpr * ((k - view.x) * view.s + W / 2), dpr * (-view.y * view.s + H / 2));
           ctx.fillStyle = css["map-land"]; ctx.fill(geo.land, "evenodd");
           ctx.lineWidth = 0.8 / view.s; ctx.strokeStyle = css["map-coast"]; ctx.stroke(geo.land);
-          ctx.setLineDash([3 / view.s, 2.5 / view.s]); ctx.lineWidth = 0.9 / view.s; ctx.strokeStyle = css.muted;
-          ctx.globalAlpha = 0.55; ctx.stroke(geo.borders); ctx.globalAlpha = 1; ctx.setLineDash([]);
+          if (dashed) ctx.setLineDash([3 / view.s, 2.5 / view.s]);
+          ctx.lineWidth = 0.9 / view.s; ctx.strokeStyle = css.muted;
+          ctx.globalAlpha = dashed ? 0.55 : 0.4; ctx.stroke(geo.borders); ctx.globalAlpha = 1; ctx.setLineDash([]);
         }
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.lineCap = "round"; ctx.lineJoin = "round";
       for (const r of data.routes) {
         const pr = project(r.pts || gc(r.a, r.b));
-        for (const k of copies) {
+        for (const k of copiesFor(...span(pr))) {
           ctx.beginPath();
           pr.forEach(([x, y], i) => { const [sx, sy] = toScreen(x + k, y); if (i) ctx.lineTo(sx, sy); else ctx.moveTo(sx, sy); });
           ctx.setLineDash(r.dash ? [5, 6] : []);
@@ -221,6 +253,7 @@ const PMap = (() => {
     const ptrs = new Map();
     let moved = 0, last = null, lastTap = 0;
     function zoomAt(f, sx, sy) {
+      touched = true;
       const [wx, wy] = toWorld(sx, sy);
       view.s *= f; clampView();
       const [nx, ny] = toWorld(sx, sy);
@@ -240,6 +273,7 @@ const PMap = (() => {
       if (ptrs.size === 1) {
         view.x -= (cur[0] - prev[0]) / view.s; view.y -= (cur[1] - prev[1]) / view.s;
         moved += Math.abs(cur[0] - prev[0]) + Math.abs(cur[1] - prev[1]);
+        if (moved >= 8) touched = true;
         clampView(); draw();
       } else if (ptrs.size === 2) {
         const [a, b] = [...ptrs.values()];
@@ -269,43 +303,78 @@ const PMap = (() => {
     box.querySelectorAll("[data-z]").forEach((b) => b.addEventListener("click", () => view && zoomAt(+b.dataset.z > 0 ? 2 : 0.5, W / 2, H / 2)));
     box.querySelector("[data-fit]").addEventListener("click", () => { hideTip(); fit(); });
     const full = box.querySelector("[data-full]");
-    if (full) full.addEventListener("click", () => setFull(!box.classList.contains("full")));
+    const isFull = () => box.classList.contains("full");
     function setFull(on) {
+      if (on === isFull()) return;
       box.classList.toggle("full", on);
       document.body.classList.toggle("pmap-open", on);
       full.setAttribute("aria-label", on ? "Close full screen" : "Full screen");
       full.textContent = on ? "✕" : "⛶";
       requestAnimationFrame(() => { resize(); fit(); });
     }
-    const onKey = (e) => { if (e.key === "Escape" && box.classList.contains("full")) setFull(false); };
+    /* Full screen is a step in the history of its own, so Back (Android's button, a browser's gesture) closes the
+       map instead of leaving the page under it. */
+    const openFull = () => { if (isFull()) return; history.pushState({ pmap: true }, ""); setFull(true); };
+    const closeFull = () => { if (!isFull()) return; if (history.state && history.state.pmap) history.back(); else setFull(false); };
+    const onPop = () => setFull(false);
+    if (full) {
+      full.addEventListener("click", () => (isFull() ? closeFull() : openFull()));
+      window.addEventListener("popstate", onPop);
+    }
+    const onKey = (e) => { if (e.key === "Escape") closeFull(); };
     document.addEventListener("keydown", onKey);
 
-    function hideTip() { tip.hidden = true; }
-    function pick(sx, sy) {
-      let best = null, bd = 24;
-      const consider = (f, x, y) => { const d = Math.hypot(x - sx, y - sy); if (d < bd && f.info) { bd = d; best = [f, x, y]; } };
-      const [wx0] = toWorld(0, 0), [wx1] = toWorld(W, 0);
-      for (let k = Math.floor(wx0); k <= Math.floor(wx1); k++) {
-        for (const p of data.planes) consider(p, ...toScreen(X(p.lon) + k, Y(p.lat)));
-        for (const a of data.airports) consider(a, ...toScreen(X(a.lon) + k, Y(a.lat)));
-      }
-      if (!best && data.onRoute) {  // a route under the finger (the map of past flights)
-        for (const r of data.routes) {
-          if (!r.info) continue;
-          for (const [x, y] of project(r.pts || gc(r.a, r.b, 32))) {
-            const [px, py] = toScreen(x, y);
-            const d = Math.hypot(px - sx, py - sy);
-            if (d < bd) { bd = d; best = [r, sx, sy]; }
-          }
-        }
-      }
-      if (!best) { hideTip(); return; }
-      const [f, x, y] = best;
+    /* The tip stays open while the page redraws the map (a moving plane every few seconds): it is tied to what was
+       tapped, found again in the new data and moved with it, and only goes when that is gone. */
+    let tipKey = null, tipAt = null;
+    const keyOf = (kind, f) => (kind === "p" ? `p|${f.colour}|${f.label}` : kind === "a" ? `a|${f.code || `${f.lat},${f.lon}`}` : `r|${f.info}`);
+    function hideTip() { tip.hidden = true; tipKey = null; }
+    function showTip(f, x, y) {
       tip.innerHTML = f.info;
       tip.hidden = false;
       const tw = tip.offsetWidth, th = tip.offsetHeight;
       tip.style.left = Math.max(6, Math.min(W - tw - 6, x - tw / 2)) + "px";
       tip.style.top = (y - th - 16 < 4 ? y + 18 : y - th - 16) + "px";
+      tipAt = [x, y];
+    }
+    function pick(sx, sy) {
+      let best = null, bd = 24;
+      const consider = (kind, f, x, y) => { const d = Math.hypot(x - sx, y - sy); if (d < bd && f.info) { bd = d; best = [kind, f, x, y]; } };
+      for (const k of copiesFor()) {
+        for (const p of data.planes) consider("p", p, ...toScreen(X(p.lon) + k, Y(p.lat)));
+        for (const a of data.airports) consider("a", a, ...toScreen(X(a.lon) + k, Y(a.lat)));
+      }
+      if (!best && data.onRoute) {  // a route under the finger (the map of past flights)
+        for (const r of data.routes) {
+          if (!r.info) continue;
+          const pr = project(r.pts || gc(r.a, r.b, 32));
+          for (const k of copiesFor(...span(pr))) {
+            for (const [x, y] of pr) {
+              const [px, py] = toScreen(x + k, y);
+              const d = Math.hypot(px - sx, py - sy);
+              if (d < bd) { bd = d; best = ["r", r, sx, sy]; }
+            }
+          }
+        }
+      }
+      if (!best) { hideTip(); return; }
+      const [kind, f, x, y] = best;
+      tipKey = keyOf(kind, f);
+      showTip(f, x, y);
+    }
+    function retip() {
+      if (tip.hidden || !tipKey) return;
+      const kind = tipKey[0];
+      const f = (kind === "p" ? data.planes : kind === "a" ? data.airports : data.routes).find((x) => keyOf(kind, x) === tipKey);
+      if (!f || !f.info) { hideTip(); return; }
+      if (kind === "r") { showTip(f, ...tipAt); return; }
+      let at = null;  // the copy of it nearest where the tip was
+      for (const k of copiesFor()) {
+        const p = toScreen(X(f.lon) + k, Y(f.lat));
+        if (!at || Math.abs(p[0] - tipAt[0]) < Math.abs(at[0] - tipAt[0])) at = p;
+      }
+      if (!at || at[0] < 0 || at[0] > W || at[1] < 0 || at[1] > H) { hideTip(); return; }
+      showTip(f, ...at);
     }
 
     const ro = new ResizeObserver(() => resize());
@@ -315,9 +384,19 @@ const PMap = (() => {
     themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
     return {
-      set(d, refit) { data = { airports: [], routes: [], planes: [], fit: [], ...d }; hideTip(); if (refit || !view) fit(); else draw(); },
+      /* New data. The view follows it (something to show has gone off screen, say the plane coming to collect you
+         once its flight is known) until it is moved or zoomed by hand. */
+      set(d, refit) {
+        data = { airports: [], routes: [], planes: [], fit: [], ...d };
+        if (refit || !view || (!touched && !data.fit.every(onScreen))) fit(); else draw();
+        if (view) retip(); else hideTip();
+      },
       fit: (pts) => fit(pts || data.fit),
-      destroy() { alive = false; ro.disconnect(); themeWatch.disconnect(); document.removeEventListener("keydown", onKey); document.body.classList.remove("pmap-open"); },
+      destroy() {
+        alive = false; ro.disconnect(); themeWatch.disconnect();
+        document.removeEventListener("keydown", onKey); window.removeEventListener("popstate", onPop);
+        document.body.classList.remove("pmap-open");
+      },
       get alive() { return alive && box.isConnected; },
     };
   }
