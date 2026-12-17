@@ -93,7 +93,7 @@ TFL_APP_KEY = env("TFL_APP_KEY")
 
 # Transitous (MOTIS 2). Its usage policy requires an open-source app and a contact in the User-Agent.
 TRANSITOUS_URL = env("TRANSITOUS_URL", "https://api.transitous.org").rstrip("/")
-TRANSITOUS_CONTACT = env("TRANSITOUS_CONTACT")  # e.g. https://github.com/<you>/puntuale or an email
+TRANSITOUS_CONTACT = env("TRANSITOUS_CONTACT")  # e.g. https://github.com/<you>/NaspiFly or an email
 TRANSITOUS_MAX_PLANS_PER_DAY = env_number("TRANSITOUS_MAX_PLANS_PER_DAY", 150)
 
 
