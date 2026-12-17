@@ -743,3 +743,4 @@ body.wr-open .toast { z-index: 80; }
 .use-old { display: flex; gap: 6px; align-items: center; }
 .use-intro { margin: 14px 0 0; }
 .use-row .grow { flex: 1; min-width: 0; }
+.use-again { justify-content: flex-start; margin-top: 6px; }

@@ -11,6 +11,7 @@ pause the source outright. Past 80% and at 100% a push goes out, once per month 
 from __future__ import annotations
 
 import calendar
+import hashlib
 import logging
 import math
 import re
@@ -131,6 +132,10 @@ def set_limits(values: dict) -> dict:
                 if v < 0 or (ceiling is not None and v > ceiling):
                     raise ValueError(f"AeroDataBox's limit can be 0 to {ceiling} units, the ceiling in the .env file")
                 out["aerodatabox_max_units"] = v
+        for p in values.get("recheck") or []:
+            if p not in PAUSABLE:
+                raise ValueError("only FlightAware and AeroDataBox can be asked again")
+            forget_quota(p)
         if values.get("pause") is not None:
             change = values["pause"]
             if not isinstance(change, dict) or any(k not in PAUSABLE for k in change):
@@ -138,6 +143,8 @@ def set_limits(values: dict) -> dict:
             paused = set(out.get("paused") or [])
             for k, on in change.items():
                 (paused.add if on else paused.discard)(k)
+                if not on:
+                    forget_quota(k)  # back on: ask afresh how much of the plan is left
             out["paused"] = sorted(paused)
         db.put_settings({LIMITS_KEY: out})
     return out
@@ -150,11 +157,25 @@ WINDOW = "short-term limit"   # X-RateLimit-Limit with no name: a per-second or 
 STALE_AFTER = timedelta(days=35)
 
 
+def _account(provider: str) -> str:
+    """Which account a quota belongs to: for AeroDataBox the marketplace and a fingerprint of the key, so a new key
+    or a move to the other marketplace isn't judged by the old one's quota."""
+    if provider != "aerodatabox":
+        return ""
+    key = (config.AERODATABOX_API_KEY or "").encode()
+    return f"{config.AERODATABOX_VIA}:{hashlib.sha256(key).hexdigest()[:10]}"
+
+
 def headers_seen(provider: str, headers) -> None:
     """Keeps a provider's own quota headers (X-RateLimit-Requests-Remaining and the like) as last seen."""
     got = {k.lower(): str(v)[:60] for k, v in headers.items() if _RL.match(k.lower())}
     if got:
-        db.cache_put(f"ratelimit:{provider}", {"headers": got, "at": iso(now_utc())})
+        db.cache_put(f"ratelimit:{provider}", {"headers": got, "at": iso(now_utc()), "account": _account(provider)})
+
+
+def forget_quota(provider: str) -> None:
+    """Drops what the provider last said about its quota, so the next call asks it again (after a plan upgrade)."""
+    db.execute("DELETE FROM cache WHERE key=?", (f"ratelimit:{provider}",))
 
 
 def _num(v) -> int | None:
@@ -184,7 +205,7 @@ def _reported(provider: str, now: datetime | None = None) -> list[dict]:
     from .util import parse_dt
     now = now or now_utc()
     hit = db.cache_get(f"ratelimit:{provider}")
-    if not isinstance(hit, dict):
+    if not isinstance(hit, dict) or hit.get("account", "") != _account(provider):
         return []
     try:
         at = parse_dt(hit.get("at"))
@@ -297,18 +318,20 @@ def _status(entry: dict) -> tuple[str, dict | None]:
     if entry.get("paused"):
         return "paused", None
     lim = entry.get("limit")
+    if lim and lim.get("per") == "month" and lim.get("cap") is not None and lim["cap"] <= 0:
+        return "paused", {"reason": "zero"}  # a limit of 0 is a choice, like a pause: no alerts, no reset date
     if lim and lim.get("full"):
         return "stop", {"reason": "limit"}
     worst = None
     for q in entry.get("reported") or []:
-        if q["what"] == WINDOW or not q.get("limit") or q.get("remaining") is None or "reset_at" not in q:
+        if q["what"] == WINDOW or q.get("remaining") is None or "reset_at" not in q:
             continue
         need = (2 if entry["key"] == "aerodatabox" else 1) if "unit" in q["what"] else 1
-        said = {"reason": "provider", "what": q["what"], "remaining": q["remaining"], "limit": q["limit"],
+        said = {"reason": "provider", "what": q["what"], "remaining": q["remaining"], "limit": q.get("limit"),
                 "reset_at": q["reset_at"]}
-        if q["remaining"] < need:
+        if q["remaining"] < need:  # the same rule quota_refusal() refuses calls by
             return "stop", said
-        if q["remaining"] <= q["limit"] * (100 - WARN_PCT) / 100 and worst is None:
+        if q.get("limit") and q["remaining"] <= q["limit"] * (100 - WARN_PCT) / 100 and worst is None:
             worst = said
     if lim and lim.get("warn"):
         return "warn", {"reason": "limit"}
@@ -373,7 +396,7 @@ async def check_alerts(now: datetime | None = None) -> int:
     sent = 0
     for e in rep["providers"]:
         lim = e.get("limit")
-        if e["kind"] != "paid" or not e["configured"] or e["paused"] or not lim or lim.get("pct") is None:
+        if e["kind"] != "paid" or e["status"] in ("off", "paused") or not lim or lim.get("pct") is None:
             continue
         level = 100 if lim.get("full") else (WARN_PCT if lim.get("warn") else 0)
         if not level:

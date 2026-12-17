@@ -2280,12 +2280,12 @@ function useSpark(series, unit, firstDay, rep) {
 const useNew = (rep) => !rep.daily_since || rep.daily_since >= rep.at.slice(0, 10);
 const marketName = (x) => (x.key === "aerodatabox" ? (x.via === "apimarket" ? "API.Market" : "RapidAPI") : x.name);
 /* What the provider itself said is left, in words: "RapidAPI says 60 of 400 requests are left". */
-const saidLeft = (x, why) => `${marketName(x)} says ${why.remaining} of ${why.limit} ${why.what} ${why.remaining === 1 ? "is" : "are"} left`;
+const saidLeft = (x, why) => `${marketName(x)} says ${why.remaining}${why.limit ? ` of ${why.limit}` : ""} ${why.what} ${why.remaining === 1 ? "is" : "are"} left`;
 function useChip(p) {
   const why = p.why || {};
   let tone = "good", text = "Fine";
   if (p.status === "off") { tone = "neutral"; text = "Not set up"; }
-  else if (p.status === "paused") { tone = "neutral"; text = "Paused"; }
+  else if (p.status === "paused") { tone = "neutral"; text = why.reason === "zero" ? "Stopped: limit 0" : "Paused"; }
   else if (p.status === "stop") { tone = "bad"; text = why.reason === "provider" ? "Stopped: plan used up" : "Stopped: limit reached"; }
   else if (p.status === "warn") { tone = "warn"; text = why.reason === "limit" && p.limit && p.limit.pct != null ? `${p.limit.pct}% used` : "Running low"; }
   return `<span class="chip ${tone}">${esc(text)}</span>`;
@@ -2313,14 +2313,18 @@ function usePaid(p, rep) {
     if (L.left != null) bits.push(`${useAmount(L.left, L.unit)} left`);
     bits.push(`resets ${reset}`);
     body += `<p class="small muted">${esc(cap(bits.join(", ")))}</p>`;
-    if (L.full) body += `<p class="small use-over">Not even the cheapest call fits in what's left, so NaspiFly doesn't call it until ${esc(reset)}.</p>`;
+    if (L.cap === 0) body += `<p class="small muted">Your limit of 0 stops every call, every month, until you change it.</p>`;
+    else if (L.full) body += `<p class="small use-over">Not even the cheapest call fits in what's left, so NaspiFly doesn't call it until ${esc(reset)}.</p>`;
     else if (L.projected > L.used && rep.day_of_month < rep.month_days && !stopped && p.status !== "paused") {
       const over = capped && L.projected > L.cap;
       body += `<p class="small ${over ? "use-over" : "muted"}">At this month's pace, about ${esc(useAmount(L.projected, L.unit))} by the end of the month${over ? ": it will stop at the limit before then" : ""}.</p>`;
     }
   }
   if (p.configured) {
-    if (p.why && p.why.reason === "provider") body += `<p class="small use-over">${esc(saidLeft(p, p.why))}${p.status === "stop" ? `, so NaspiFly doesn't call it until ${esc(fDayTime(p.why.reset_at))}` : ""}.</p>`;
+    if (p.why && p.why.reason === "provider") {
+      body += `<p class="small use-over">${esc(saidLeft(p, p.why))}${p.status === "stop" ? `, so NaspiFly doesn't call it until ${esc(fDayTime(p.why.reset_at))}` : ""}.</p>`;
+      if (p.status === "stop") body += `<div class="actions use-again"><button class="btn tonal" type="button" data-recheck="${p.key}">Upgraded the plan? Ask again</button></div>`;
+    }
     if (!useNew(rep)) body += `<p class="small muted">Today: ${esc(useAmount(p.today.calls, p.key === "aerodatabox" ? "units" : "calls"))}${p.key === "flightaware" ? `, ${esc(usd(p.today.cost))}` : ""}.</p>`;
     body += useSpark(p.series, p.series_unit, rep.first_day, rep);
     body += useReported(p);
@@ -2336,7 +2340,7 @@ function usePaid(p, rep) {
     body += `<div class="set-group use-ctl">
       <div class="set-row"><div><label class="t1" for="lim-${p.key}">Monthly limit</label><div class="t2" id="lim-${p.key}-hint">${esc(hint)}</div></div>
         <span class="unit">${isUsd ? `<em class="pre">$</em>` : ""}<input class="in sm" type="number" inputmode="${isUsd ? "decimal" : "numeric"}" id="lim-${p.key}" aria-describedby="lim-${p.key}-hint" min="0" ${ceil != null ? `max="${ceil}"` : ""} step="${isUsd ? "0.01" : "1"}" value="${esc(val)}">${isUsd ? "" : "<em>units</em>"}</span></div>
-      <div class="actions"><button class="btn tonal" type="button" data-lim-reset="${field}" data-key="${p.key}" ${L && L.own ? "" : "hidden"}>Back to the .env ceiling</button>
+      <div class="actions"><button class="btn tonal" type="button" data-lim-reset="${field}" data-key="${p.key}" ${L && L.own && ceil != null ? "" : "hidden"}>Back to the .env ceiling</button>
         <button class="btn" type="button" data-lim-save="${p.key}" data-field="${field}">Save limit</button></div>
       <div class="set-row"><div><div class="t1" id="pause-${p.key}-t">Pause</div><div class="t2">No calls at all until you switch it back on. The free sources carry on.</div></div>
         <label class="switch"><input type="checkbox" data-pause="${p.key}" ${p.paused ? "checked" : ""} aria-label="Pause ${esc(p.name)}"><span></span></label></div></div>`;
@@ -2392,15 +2396,15 @@ function renderUsage(rep, here, focus) {
       <p class="note">Free sources can still turn you away if asked too often. NaspiFly keeps answers for a while and asks at most once a minute while you watch a trip.</p></div>
     <p class="note">Keys live in the .env file on the Pi, never in the app. Daily counts started when this page was added.</p>`;
   if (focus) { const f = $(focus, box); if (f) f.focus({ preventScroll: true }); }
-  const controls = () => $$(".use-ctl input, .use-ctl button", box);
+  const controls = () => $$(".use-ctl input, .use-ctl button, [data-recheck]", box);
   // One change at a time: the controls wait for the answer, so two quick taps can't undo each other.
   const send = async (body, done, again, typed) => {
     controls().forEach((c) => { c.disabled = true; });
     let r;
     try { r = await api("/usage/limits", { method: "PUT", body }); }
     catch (e) {
+      toast(`Not saved: ${e.message}`, 6000);  // wherever you are by now
       if (!here()) return;
-      toast(e.message, 6000);
       controls().forEach((c) => { c.disabled = false; });
       if (typed) { const t = $(typed, box); if (t) t.focus(); }  // what was typed stays, to correct
       else { const g = $(again, box); if (g && g.type === "checkbox") g.checked = !g.checked; }  // the switch goes back
@@ -2412,6 +2416,7 @@ function renderUsage(rep, here, focus) {
   };
   $$("[data-lim-save]", box).forEach((b) => b.addEventListener("click", () => {
     const key = b.dataset.limSave, input = $(`#lim-${key}`, box);
+    if (input.validity.badInput) { toast(key === "aerodatabox" ? "Enter a whole number of units." : "Enter an amount in dollars."); input.focus(); return; }
     const raw = input.value.trim();
     if (raw === "" && key === "aerodatabox" && !input.max) { send({ reset: [b.dataset.field] }, "No cap", `[data-lim-save="${key}"]`); return; }
     const v = raw === "" ? NaN : Number(raw);
@@ -2422,6 +2427,8 @@ function renderUsage(rep, here, focus) {
   }));
   $$("[data-lim-reset]", box).forEach((b) => b.addEventListener("click", () =>
     send({ reset: [b.dataset.limReset] }, "Back to the .env ceiling", `[data-lim-save="${b.dataset.key}"]`)));
+  $$("[data-recheck]", box).forEach((b) => b.addEventListener("click", () =>
+    send({ recheck: [b.dataset.recheck] }, "It will be asked again on the next lookup", `[data-lim-save="${b.dataset.recheck}"]`)));
   $$("[data-pause]", box).forEach((t) => t.addEventListener("change", () =>
     send({ pause: { [t.dataset.pause]: t.checked } }, t.checked ? "Paused" : "Back on", `[data-pause="${t.dataset.pause}"]`)));
 }

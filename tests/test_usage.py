@@ -48,7 +48,7 @@ def test_lower_limit_in_app_is_enforced(client, mock):
     r = client.put("/api/usage/limits", json={"flightaware_budget_usd": 0.004})
     assert r.status_code == 200
     fa = entry(r.json(), "flightaware")
-    assert fa["limit"]["cap"] == 0.0 and fa["status"] == "stop"  # rounded to cents: nothing can be spent
+    assert fa["limit"]["cap"] == 0.0 and fa["status"] == "paused" and fa["why"] == {"reason": "zero"}  # cents: $0
     assert usage.fa_budget() == 0.0
     try:
         asyncio.run(flightaware.flights("RYR8346"))
@@ -174,7 +174,10 @@ def test_config_survives_a_broken_usage_report(client, monkeypatch):
 def test_aerodatabox_limit_of_zero_stops_every_call(client, mock):
     r = client.put("/api/usage/limits", json={"aerodatabox_max_units": 0})
     a = entry(r.json(), "aerodatabox")
-    assert a["limit"]["cap"] == 0 and a["status"] == "stop" and a["limit"]["pct"] == 100
+    assert a["limit"]["cap"] == 0 and a["status"] == "paused" and a["why"] == {"reason": "zero"}
+    assert client.get("/api/config").json()["usage_warn"] == []  # a choice, not a warning
+    db.add_usage("aerodatabox", 2)
+    assert asyncio.run(usage.check_alerts()) == 0  # and no "used up" push every month
     try:
         asyncio.run(aerodatabox.flight_status("FR8346", "2026-12-20"))
         raise AssertionError("should have been refused")
@@ -202,11 +205,16 @@ def test_just_under_the_budget_is_not_called_stopped(client):
 
 def test_wipe_keeps_what_the_apis_cost_and_the_limits(client, mock):
     db.add_usage("flightaware", 1, 4.40)
+    db.add_usage("rfi", 3)
+    db.add_usage("tfl", 2)
     client.put("/api/usage/limits", json={"pause": {"aerodatabox": True}, "flightaware_budget_usd": 4.45})
     assert client.post("/api/wipe", json={"confirm": "DELETE"}).json()["ok"]
     assert db.get_usage("flightaware")["cost"] == 4.40
     assert usage.is_paused("aerodatabox") and usage.fa_budget() == 4.45
     assert db.rows("SELECT * FROM usage_day WHERE provider='flightaware'")
+    # the free sources' counts go: by day they'd say when you used Italian or London journeys
+    assert not db.rows("SELECT * FROM usage WHERE provider IN ('rfi', 'tfl')")
+    assert not db.rows("SELECT * FROM usage_day WHERE provider IN ('rfi', 'tfl')")
 
 
 def test_alerts_once_at_80_and_once_at_100(client, mock):
@@ -249,3 +257,47 @@ def test_old_daily_rows_are_tidied(client):
     now = datetime(2026, 12, 18, 4, 5, tzinfo=UTC)  # 04:05 in London, the tidy-up hour
     asyncio.run(scheduler.maintenance(now))
     assert not db.rows("SELECT * FROM usage_day WHERE day='2020-01-01'")
+
+
+def test_quota_from_another_key_or_marketplace_is_ignored(client, mock, monkeypatch):
+    mock.adb_headers = {"X-RateLimit-Requests-Limit": "400", "X-RateLimit-Requests-Remaining": "0",
+                        "X-RateLimit-Requests-Reset": "2500000"}
+    asyncio.run(aerodatabox.flight_status("FR8346", "2026-12-20"))
+    assert usage.quota_refusal("aerodatabox", 2)
+    monkeypatch.setattr(config, "AERODATABOX_API_KEY", "adb-new")  # a new key: the old plan's quota says nothing
+    assert usage.quota_refusal("aerodatabox", 2) is None
+    assert entry(client.get("/api/usage").json(), "aerodatabox")["reported"] == []
+    monkeypatch.setattr(config, "AERODATABOX_API_KEY", "adb-test")
+    monkeypatch.setattr(config, "AERODATABOX_VIA", "apimarket")  # nor does a move to the other marketplace
+    assert usage.quota_refusal("aerodatabox", 2) is None
+
+
+def test_ask_again_after_a_plan_upgrade(client, mock):
+    mock.adb_headers = {"X-RateLimit-Requests-Limit": "400", "X-RateLimit-Requests-Remaining": "0",
+                        "X-RateLimit-Requests-Reset": "2500000"}
+    asyncio.run(aerodatabox.flight_status("FR8346", "2026-12-20"))
+    assert entry(client.get("/api/usage").json(), "aerodatabox")["status"] == "stop"
+    r = client.put("/api/usage/limits", json={"recheck": ["aerodatabox"]})
+    assert r.status_code == 200 and entry(r.json(), "aerodatabox")["status"] == "ok"
+    mock.adb_headers = {"X-RateLimit-Requests-Limit": "1000", "X-RateLimit-Requests-Remaining": "999",
+                        "X-RateLimit-Requests-Reset": "2500000"}
+    asyncio.run(aerodatabox.flight_status("FR8346", "2026-12-20"))  # asked again, and it answers
+    assert entry(client.get("/api/usage").json(), "aerodatabox")["reported"][0]["remaining"] == 999
+    assert client.put("/api/usage/limits", json={"recheck": ["tfl"]}).status_code in (400, 422)
+
+
+def test_resuming_from_pause_asks_the_quota_afresh(client, mock):
+    mock.adb_headers = {"X-RateLimit-Requests-Limit": "400", "X-RateLimit-Requests-Remaining": "0",
+                        "X-RateLimit-Requests-Reset": "2500000"}
+    asyncio.run(aerodatabox.flight_status("FR8346", "2026-12-20"))
+    client.put("/api/usage/limits", json={"pause": {"aerodatabox": True}})
+    client.put("/api/usage/limits", json={"pause": {"aerodatabox": False}})
+    assert usage.quota_refusal("aerodatabox", 2) is None
+
+
+def test_quota_with_no_limit_header_still_shows_as_stopped(client, mock):
+    mock.adb_headers = {"X-RateLimit-Units-Remaining": "0", "X-RateLimit-Units-Reset": "86400"}
+    asyncio.run(aerodatabox.flight_status("FR8346", "2026-12-20"))
+    a = entry(client.get("/api/usage").json(), "aerodatabox")
+    assert usage.quota_refusal("aerodatabox", 2)
+    assert a["status"] == "stop" and a["why"]["reason"] == "provider" and a["why"]["limit"] is None

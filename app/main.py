@@ -120,12 +120,15 @@ class LimitsIn(BaseModel):
     aerodatabox_max_units: int | None = Field(default=None, ge=0, le=1_000_000)
     pause: dict[Literal["flightaware", "aerodatabox"], bool] | None = None  # a change: {"flightaware": true}
     reset: list[Literal["flightaware_budget_usd", "aerodatabox_max_units"]] = []
+    recheck: list[Literal["flightaware", "aerodatabox"]] = []  # forget what the provider said, ask it again
 
 
 @app.put("/api/usage/limits")
 def put_limits(body: LimitsIn):
     """Lower limits for the paid sources than the .env ceiling, or a pause. Above the ceiling is refused."""
     values = body.model_dump(exclude={"reset"})
+    if not values.get("recheck"):
+        values.pop("recheck", None)
     values = {k: v for k, v in values.items() if v is not None}  # absent or null: unchanged
     for k in body.reset:
         values[k] = None  # back to the .env ceiling
@@ -923,13 +926,16 @@ class Wipe(BaseModel):
 def wipe(body: Wipe):
     if body.confirm != "DELETE":
         raise ValueError('Type DELETE to confirm.')
-    # What the APIs have cost this month stays, and so do the limits and the pause: they guard against charges for
-    # calls already made, and say nothing about where you went. The cache goes, but for the usage page's bookkeeping.
+    # What the paid APIs have cost stays, and so do the limits and the pause: they guard against charges for calls
+    # already made. The free sources' counts go: by day they'd show when you used Italian or London journeys.
     for t in ("reminders", "live", "archive", "trips", "places", "observations"):
         db.execute(f"DELETE FROM {t}")
+    paid = tuple(usage.PAUSABLE)
+    db.execute(f"DELETE FROM usage WHERE provider NOT IN ({','.join('?' * len(paid))})", paid)
+    db.execute(f"DELETE FROM usage_day WHERE provider NOT IN ({','.join('?' * len(paid))})", paid)
     db.execute("DELETE FROM settings WHERE key<>?", (usage.LIMITS_KEY,))
-    db.execute("DELETE FROM cache WHERE key NOT LIKE 'usage-alert-%' AND key NOT LIKE 'ratelimit:%' "
-               "AND key NOT LIKE 'transitous-plans-%'")
+    db.execute("DELETE FROM cache WHERE key NOT LIKE 'usage-alert-%' AND key NOT IN (?, ?) "
+               "AND key NOT LIKE 'transitous-plans-%'", tuple(f"ratelimit:{p}" for p in paid))
     photos.wipe()  # they'd still say where you went
     return {"ok": True}
 
