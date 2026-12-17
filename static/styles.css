@@ -714,6 +714,7 @@ body.wr-open .toast { z-index: 80; }
 .meter i { display: block; height: 100%; border-radius: 4px; background: var(--good); }
 .meter.warn i { background: var(--late); }
 .meter.stop i { background: var(--bad); }
+.meter.paused i { background: var(--neutral); }
 .use-row .meter { margin: 6px 0 2px; }
 .use-card h2 .chip { font: 600 13px/1.3 var(--ui); }
 .use-for { margin: -4px 0 10px; font-size: 14.5px; }

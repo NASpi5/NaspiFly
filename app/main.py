@@ -82,14 +82,21 @@ def health():
 
 @app.get("/api/config")
 def get_config():
+    try:
+        rep = usage.report()
+        warn = usage.warnings(rep)
+        status = {p["key"]: p["status"] for p in rep["providers"]}
+    except Exception:  # noqa: BLE001 - the app must open whatever the usage page's numbers do
+        log.exception("usage report failed")
+        warn, status = [], {}
     return {
         "version": config.VERSION, "home_tz": config.HOME_TZ,
         "photos": config.DESTINATION_PHOTOS,
         "providers": {
             "flightaware": {"configured": flightaware.configured(), "spend": flightaware.spend_this_month(),
-                            "budget": usage.fa_budget()},
+                            "budget": usage.fa_budget(), "status": status.get("flightaware")},
             "aerodatabox": {"configured": aerodatabox.configured(), "units": aerodatabox.units_this_month(),
-                            "cap": usage.adb_cap(), "via": config.AERODATABOX_VIA},
+                            "cap": usage.adb_cap(), "via": config.AERODATABOX_VIA, "status": status.get("aerodatabox")},
             "hsp": {"configured": hsp.configured(), "calls": db.get_usage("hsp")["calls"]},
             "ldb": {"configured": ldb.configured(), "calls": db.get_usage("ldb")["calls"]},
             "rfi": {"configured": rfi.configured(), "calls": db.get_usage("rfi")["calls"]},
@@ -98,7 +105,7 @@ def get_config():
             "ntfy": {"configured": ntfy.configured(), "topic": config.NTFY_TOPIC, "calls": db.get_usage("ntfy")["calls"]},
             "kit": {"configured": kit.configured()},
         },
-        "usage_warn": usage.warnings(),  # paid sources near or at their monthly limit, for the nudge at home
+        "usage_warn": warn,  # paid sources near or at a limit, for the nudge at home
     }
 
 
@@ -111,15 +118,15 @@ def get_usage():
 class LimitsIn(BaseModel):
     flightaware_budget_usd: float | None = Field(default=None, ge=0, le=1000)
     aerodatabox_max_units: int | None = Field(default=None, ge=0, le=1_000_000)
-    paused: list[str] | None = None
+    pause: dict[Literal["flightaware", "aerodatabox"], bool] | None = None  # a change: {"flightaware": true}
     reset: list[Literal["flightaware_budget_usd", "aerodatabox_max_units"]] = []
 
 
 @app.put("/api/usage/limits")
 def put_limits(body: LimitsIn):
     """Lower limits for the paid sources than the .env ceiling, or a pause. Above the ceiling is refused."""
-    values = body.model_dump(exclude_unset=True, exclude={"reset"})
-    values = {k: v for k, v in values.items() if v is not None}
+    values = body.model_dump(exclude={"reset"})
+    values = {k: v for k, v in values.items() if v is not None}  # absent or null: unchanged
     for k in body.reset:
         values[k] = None  # back to the .env ceiling
     usage.set_limits(values)
@@ -916,8 +923,13 @@ class Wipe(BaseModel):
 def wipe(body: Wipe):
     if body.confirm != "DELETE":
         raise ValueError('Type DELETE to confirm.')
-    for t in ("reminders", "live", "archive", "trips", "places", "observations", "cache", "settings", "usage"):
+    # What the APIs have cost this month stays, and so do the limits and the pause: they guard against charges for
+    # calls already made, and say nothing about where you went. The cache goes, but for the usage page's bookkeeping.
+    for t in ("reminders", "live", "archive", "trips", "places", "observations"):
         db.execute(f"DELETE FROM {t}")
+    db.execute("DELETE FROM settings WHERE key<>?", (usage.LIMITS_KEY,))
+    db.execute("DELETE FROM cache WHERE key NOT LIKE 'usage-alert-%' AND key NOT LIKE 'ratelimit:%' "
+               "AND key NOT LIKE 'transitous-plans-%'")
     photos.wipe()  # they'd still say where you went
     return {"ok": True}
 

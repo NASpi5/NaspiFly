@@ -40,7 +40,8 @@ def test_flightaware_limit_projection_and_status(client):
     assert lim["pct"] == 85 and fa["status"] == "warn"
     assert lim["projected"] >= lim["used"]
     warn = client.get("/api/config").json()["usage_warn"]
-    assert warn == [{"key": "flightaware", "name": "FlightAware AeroAPI", "status": "warn", "pct": 85}]
+    assert warn == [{"key": "flightaware", "name": "FlightAware AeroAPI", "status": "warn", "pct": 85,
+                     "why": {"reason": "limit"}, "via": None}]
 
 
 def test_lower_limit_in_app_is_enforced(client, mock):
@@ -66,8 +67,8 @@ def test_limit_above_the_env_ceiling_is_refused(client):
     assert r.status_code == 400 and ".env" in r.json()["detail"]
     r = client.put("/api/usage/limits", json={"aerodatabox_max_units": int(config.AERODATABOX_MAX_UNITS) + 1})
     assert r.status_code == 400
-    r = client.put("/api/usage/limits", json={"paused": ["tfl"]})
-    assert r.status_code == 400
+    r = client.put("/api/usage/limits", json={"pause": {"tfl": True}})
+    assert r.status_code in (400, 422)
     assert usage.fa_budget() == config.FLIGHTAWARE_BUDGET_USD
 
 
@@ -85,7 +86,8 @@ def test_aerodatabox_lower_cap(client, mock):
 
 
 def test_pause_stops_paid_calls(client, mock):
-    r = client.put("/api/usage/limits", json={"paused": ["flightaware", "aerodatabox"]})
+    client.put("/api/usage/limits", json={"pause": {"flightaware": True}})
+    r = client.put("/api/usage/limits", json={"pause": {"aerodatabox": True}})  # a change: FlightAware stays paused
     rep = r.json()
     assert entry(rep, "flightaware")["status"] == "paused" and entry(rep, "aerodatabox")["paused"] is True
     for call in (flightaware.flights("RYR8346"), flightaware.position("x"), aerodatabox.delay_stats("FR8346")):
@@ -95,13 +97,14 @@ def test_pause_stops_paid_calls(client, mock):
         except ProviderError as exc:
             assert "paused" in exc.message
     assert not [c for c in mock.calls if c.url.host in ("aeroapi.flightaware.com", "aerodatabox.p.rapidapi.com")]
-    client.put("/api/usage/limits", json={"paused": []})
-    assert not usage.is_paused("flightaware")
+    client.put("/api/usage/limits", json={"pause": {"flightaware": False}})
+    assert not usage.is_paused("flightaware") and usage.is_paused("aerodatabox")
 
 
 def test_provider_quota_headers_are_shown(client, mock):
     mock.adb_headers = {"X-RateLimit-Requests-Limit": "400", "X-RateLimit-Requests-Remaining": "312",
-                        "X-RateLimit-Requests-Reset": "86400", "X-RapidAPI-Region": "eu", "X-RateLimit-Units-Limit": "600"}
+                        "X-RateLimit-Requests-Reset": "86400", "X-RapidAPI-Region": "eu", "X-RateLimit-Units-Limit": "600",
+                        "X-RateLimit-Limit": "5", "X-RateLimit-Remaining": "0"}  # a per-second limit, kept apart
     asyncio.run(aerodatabox.flight_status("FR8346", "2026-12-20"))
     rep = entry(client.get("/api/usage").json(), "aerodatabox")["reported"]
     req = next(q for q in rep if q["what"] == "requests")
@@ -109,12 +112,101 @@ def test_provider_quota_headers_are_shown(client, mock):
     reset = datetime.fromisoformat(req["reset_at"].replace("Z", "+00:00"))
     assert timedelta(hours=23) < reset - datetime.now(UTC) < timedelta(hours=25)
     assert any(q["what"] == "units" and q["limit"] == 600 for q in rep)
+    window = next(q for q in rep if q["what"] == usage.WINDOW)
+    assert window["limit"] == 5 and window["remaining"] == 0 and req["remaining"] == 312  # not mixed together
+    assert entry(client.get("/api/usage").json(), "aerodatabox")["status"] == "ok"  # a short-term window isn't the plan
 
 
 def test_low_reported_quota_warns(client, mock):
-    mock.adb_headers = {"X-RateLimit-Requests-Limit": "400", "X-RateLimit-Requests-Remaining": "20"}
+    mock.adb_headers = {"X-RateLimit-Requests-Limit": "400", "X-RateLimit-Requests-Remaining": "20",
+                        "X-RateLimit-Requests-Reset": "3600"}
     asyncio.run(aerodatabox.flight_status("FR8346", "2026-12-20"))
-    assert entry(client.get("/api/usage").json(), "aerodatabox")["status"] == "warn"
+    a = entry(client.get("/api/usage").json(), "aerodatabox")
+    assert a["status"] == "warn" and a["why"]["reason"] == "provider" and a["why"]["remaining"] == 20
+    warn = client.get("/api/config").json()["usage_warn"]
+    assert warn[0]["why"]["reason"] == "provider" and warn[0]["via"] == "rapidapi"
+
+
+def test_used_up_plan_stops_calls_until_it_renews(client, mock):
+    mock.adb_headers = {"X-RateLimit-Requests-Limit": "400", "X-RateLimit-Requests-Remaining": "0",
+                        "X-RateLimit-Requests-Reset": "7200"}
+    asyncio.run(aerodatabox.flight_status("FR8346", "2026-12-20"))
+    n = len(mock.calls)
+    try:
+        asyncio.run(aerodatabox.flight_status("FR8346", "2026-12-20"))
+        raise AssertionError("should have been refused")
+    except ProviderError as exc:
+        assert "used up" in exc.message
+    assert len(mock.calls) == n
+    assert entry(client.get("/api/usage").json(), "aerodatabox")["status"] == "stop"
+
+
+def test_quota_from_an_ended_period_is_left_out(client):
+    old = (datetime.now(UTC) - timedelta(days=3)).isoformat().replace("+00:00", "Z")
+    db.cache_put("ratelimit:aerodatabox", {"at": old, "headers": {
+        "x-ratelimit-requests-limit": "400", "x-ratelimit-requests-remaining": "0", "x-ratelimit-requests-reset": "86400"}})
+    a = entry(client.get("/api/usage").json(), "aerodatabox")
+    assert a["reported"] == [] and a["status"] == "ok"
+    assert usage.quota_refusal("aerodatabox", 2) is None
+
+
+def test_odd_quota_headers_never_break_the_app(client):
+    now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    for headers in ({"x-ratelimit-requests-limit": "400", "x-ratelimit-requests-reset": "1781740800000"},  # ms epoch
+                    {"x-ratelimit-requests-limit": "inf", "x-ratelimit-requests-remaining": "1e400"},
+                    {"x-ratelimit-requests-limit": "400", "x-ratelimit-requests-reset": "-99999999999999"},
+                    {"ratelimit-limit": "nan", "ratelimit-reset": "abc"}):
+        db.cache_put("ratelimit:tfl", {"at": now, "headers": headers})
+        assert client.get("/api/usage").status_code == 200
+        assert client.get("/api/config").status_code == 200
+    db.cache_put("ratelimit:tfl", {"at": now, "headers": {"x-ratelimit-requests-limit": "400",
+                                                           "x-ratelimit-requests-reset": "1813276800000"}})
+    q = entry(client.get("/api/usage").json(), "tfl")["reported"][0]
+    assert q["reset_at"].startswith("2027-06-18")  # read as milliseconds
+
+
+def test_config_survives_a_broken_usage_report(client, monkeypatch):
+    monkeypatch.setattr(usage, "report", lambda *a, **k: 1 / 0)
+    r = client.get("/api/config")
+    assert r.status_code == 200 and r.json()["usage_warn"] == []
+
+
+def test_aerodatabox_limit_of_zero_stops_every_call(client, mock):
+    r = client.put("/api/usage/limits", json={"aerodatabox_max_units": 0})
+    a = entry(r.json(), "aerodatabox")
+    assert a["limit"]["cap"] == 0 and a["status"] == "stop" and a["limit"]["pct"] == 100
+    try:
+        asyncio.run(aerodatabox.flight_status("FR8346", "2026-12-20"))
+        raise AssertionError("should have been refused")
+    except ProviderError as exc:
+        assert "cap of 0 units" in exc.message
+    assert not [c for c in mock.calls if c.url.host == "aerodatabox.p.rapidapi.com"]
+
+
+def test_no_cap_in_env_means_none(client, mock, monkeypatch):
+    monkeypatch.setattr(config, "AERODATABOX_MAX_UNITS", 0)
+    a = entry(client.get("/api/usage").json(), "aerodatabox")
+    assert a["limit"]["cap"] is None and a["limit"]["pct"] is None and a["status"] == "ok"
+    assert client.get("/api/config").json()["providers"]["aerodatabox"]["cap"] is None
+    asyncio.run(aerodatabox.flight_status("FR8346", "2026-12-20"))  # not refused
+    r = client.put("/api/usage/limits", json={"aerodatabox_max_units": 5000})  # no ceiling: any limit
+    assert entry(r.json(), "aerodatabox")["limit"]["cap"] == 5000
+
+
+def test_just_under_the_budget_is_not_called_stopped(client):
+    budget = config.FLIGHTAWARE_BUDGET_USD
+    db.add_usage("flightaware", 1, budget - 0.02)  # 99.6%: four more flight pages fit
+    fa = entry(client.get("/api/usage").json(), "flightaware")
+    assert fa["status"] == "warn" and fa["limit"]["pct"] == 99 and fa["limit"]["full"] is False
+
+
+def test_wipe_keeps_what_the_apis_cost_and_the_limits(client, mock):
+    db.add_usage("flightaware", 1, 4.40)
+    client.put("/api/usage/limits", json={"pause": {"aerodatabox": True}, "flightaware_budget_usd": 4.45})
+    assert client.post("/api/wipe", json={"confirm": "DELETE"}).json()["ok"]
+    assert db.get_usage("flightaware")["cost"] == 4.40
+    assert usage.is_paused("aerodatabox") and usage.fa_budget() == 4.45
+    assert db.rows("SELECT * FROM usage_day WHERE provider='flightaware'")
 
 
 def test_alerts_once_at_80_and_once_at_100(client, mock):
@@ -139,7 +231,7 @@ def test_no_80_push_after_jumping_to_100(client, mock):
 
 
 def test_paused_source_sends_no_alert(client, mock):
-    client.put("/api/usage/limits", json={"paused": ["flightaware"]})
+    client.put("/api/usage/limits", json={"pause": {"flightaware": True}})
     db.add_usage("flightaware", 1, config.FLIGHTAWARE_BUDGET_USD)
     assert asyncio.run(usage.check_alerts()) == 0
 

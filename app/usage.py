@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import calendar
 import logging
+import math
 import re
 from datetime import date, datetime, timedelta
 
@@ -90,90 +91,141 @@ def fa_budget() -> float:
     return round(min(ceiling, float(own)), 2) if own is not None else ceiling
 
 
-def adb_cap() -> int:
-    """AeroDataBox's monthly cap in API units, 0 for none: the .env ceiling, or the lower one set in the app."""
-    ceiling = int(config.AERODATABOX_MAX_UNITS or 0)
+def adb_ceiling() -> int | None:
+    """AeroDataBox's cap in the .env file; 0 there means none (None here)."""
+    return int(config.AERODATABOX_MAX_UNITS) if config.AERODATABOX_MAX_UNITS else None
+
+
+def adb_cap() -> int | None:
+    """AeroDataBox's monthly cap in API units, None for no cap: the .env ceiling, or the lower one set in the app.
+    A limit of 0 set in the app stops every call; only the .env file's 0 means "no cap"."""
+    ceiling = adb_ceiling()
     own = _stored().get("aerodatabox_max_units")
     if own is None:
         return ceiling
-    return min(ceiling, int(own)) if ceiling else int(own)
+    return int(own) if ceiling is None else min(ceiling, int(own))
 
 
 def set_limits(values: dict) -> dict:
-    """Validates and stores the limits set in the app. Values above the .env ceiling are refused, not clipped."""
-    cur = _stored()
-    out = dict(cur)
-    if "flightaware_budget_usd" in values:
-        v = values["flightaware_budget_usd"]
-        if v is None:
-            out.pop("flightaware_budget_usd", None)
-        else:
-            v = float(v)
-            ceiling = float(config.FLIGHTAWARE_BUDGET_USD)
-            if not 0 <= v <= ceiling:
-                raise ValueError(f"FlightAware's budget can be $0 to ${ceiling:.2f}, the ceiling in the .env file")
-            out["flightaware_budget_usd"] = round(v, 2)
-    if "aerodatabox_max_units" in values:
-        v = values["aerodatabox_max_units"]
-        if v is None:
-            out.pop("aerodatabox_max_units", None)
-        else:
-            v = int(v)
-            ceiling = int(config.AERODATABOX_MAX_UNITS or 0)
-            if v < 0 or (ceiling and v > ceiling):
-                raise ValueError(f"AeroDataBox's cap can be 0 to {ceiling} units, the ceiling in the .env file")
-            out["aerodatabox_max_units"] = v
-    if "paused" in values:
-        paused = values["paused"]
-        if not isinstance(paused, list) or any(p not in PAUSABLE for p in paused):
-            raise ValueError("only FlightAware and AeroDataBox can be paused")
-        out["paused"] = sorted(set(paused))
-    db.put_settings({LIMITS_KEY: out})
+    """Validates and stores what was changed in the app. Limits above the .env ceiling are refused, not clipped.
+    "pause" is a change ({"flightaware": true}), not the whole list, so two quick switches can't undo each other."""
+    with db._lock:  # read, change, write: one at a time
+        out = dict(_stored())
+        if "flightaware_budget_usd" in values:
+            v = values["flightaware_budget_usd"]
+            if v is None:
+                out.pop("flightaware_budget_usd", None)
+            else:
+                v = float(v)
+                ceiling = float(config.FLIGHTAWARE_BUDGET_USD)
+                if not 0 <= v <= ceiling:
+                    raise ValueError(f"FlightAware's budget can be $0 to ${ceiling:.2f}, the ceiling in the .env file")
+                out["flightaware_budget_usd"] = round(v, 2)
+        if "aerodatabox_max_units" in values:
+            v = values["aerodatabox_max_units"]
+            if v is None:
+                out.pop("aerodatabox_max_units", None)
+            else:
+                v = int(v)
+                ceiling = adb_ceiling()
+                if v < 0 or (ceiling is not None and v > ceiling):
+                    raise ValueError(f"AeroDataBox's limit can be 0 to {ceiling} units, the ceiling in the .env file")
+                out["aerodatabox_max_units"] = v
+        if values.get("pause") is not None:
+            change = values["pause"]
+            if not isinstance(change, dict) or any(k not in PAUSABLE for k in change):
+                raise ValueError("only FlightAware and AeroDataBox can be paused")
+            paused = set(out.get("paused") or [])
+            for k, on in change.items():
+                (paused.add if on else paused.discard)(k)
+            out["paused"] = sorted(paused)
+        db.put_settings({LIMITS_KEY: out})
     return out
 
 
 # ---------------------------------------------------------------- rate-limit headers
 
 _RL = re.compile(r"^(?:x-)?rate-?limit-(?:(.+)-)?(limit|remaining|reset)$")
+WINDOW = "short-term limit"   # X-RateLimit-Limit with no name: a per-second or per-minute gateway limit, as a rule
+STALE_AFTER = timedelta(days=35)
 
 
 def headers_seen(provider: str, headers) -> None:
     """Keeps a provider's own quota headers (X-RateLimit-Requests-Remaining and the like) as last seen."""
-    got = {k.lower(): v for k, v in headers.items() if _RL.match(k.lower())}
+    got = {k.lower(): str(v)[:60] for k, v in headers.items() if _RL.match(k.lower())}
     if got:
         db.cache_put(f"ratelimit:{provider}", {"headers": got, "at": iso(now_utc())})
 
 
-def _reported(provider: str) -> list[dict]:
-    """The quotas a provider last reported, e.g. [{"what": "requests", "limit": 400, "remaining": 312, "reset_at": ...}]."""
+def _num(v) -> int | None:
+    try:
+        f = float(str(v).split(",")[0].split(";")[0].strip())
+    except ValueError:
+        return None
+    return int(f) if f == f and abs(f) < 1e15 else None  # not NaN, not infinite or absurd
+
+
+def _reset_at(reset: int, at: datetime) -> datetime | None:
+    """RapidAPI sends seconds until the quota resets; some send a Unix time, in seconds or milliseconds."""
+    try:
+        if reset > 100_000_000_000:  # milliseconds since 1970
+            return datetime.fromtimestamp(reset / 1000, tz=at.tzinfo)
+        if reset > 315_360_000:  # past ten years of seconds: a Unix time
+            return datetime.fromtimestamp(reset, tz=at.tzinfo)
+        return at + timedelta(seconds=reset) if reset >= 0 else None
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _reported(provider: str, now: datetime | None = None) -> list[dict]:
+    """The quotas a provider last reported and that still hold, e.g.
+    [{"what": "requests", "limit": 400, "remaining": 312, "reset_at": ..., "at": ...}]. A quota whose reset time has
+    passed described an earlier period and is left out; so is one with no reset time not heard of for 35 days."""
+    from .util import parse_dt
+    now = now or now_utc()
     hit = db.cache_get(f"ratelimit:{provider}")
-    if not hit:
+    if not isinstance(hit, dict):
+        return []
+    try:
+        at = parse_dt(hit.get("at"))
+    except Exception:  # noqa: BLE001 - a bad stamp: nothing to show
+        return []
+    if at is None:
         return []
     groups: dict[str, dict] = {}
     for k, v in (hit.get("headers") or {}).items():
-        m = _RL.match(k)
-        if not m:
+        m = _RL.match(str(k))
+        num = _num(v) if m else None
+        if num is None:
             continue
-        what = (m.group(1) or "requests").replace("-", " ")
-        try:
-            num = int(float(str(v).split(",")[0].split(";")[0].strip()))
-        except ValueError:
-            continue
+        what = m.group(1).replace("-", " ") if m.group(1) else WINDOW
         groups.setdefault(what, {"what": what})[m.group(2)] = num
-    at = hit.get("at")
     out = []
     for g in groups.values():
         if "limit" not in g and "remaining" not in g:
             continue
         reset = g.pop("reset", None)
-        if reset is not None and at:
-            from .util import parse_dt
-            # RapidAPI sends seconds until the quota resets; a value past 10 years of seconds is a Unix time
-            when = datetime.fromtimestamp(reset, tz=now_utc().tzinfo) if reset > 315_360_000 else parse_dt(at) + timedelta(seconds=reset)
+        when = _reset_at(reset, at) if reset is not None else None
+        if when is not None:
+            if when <= now:
+                continue  # that period is over
             g["reset_at"] = iso(when)
-        g["at"] = at
+        elif now - at > STALE_AFTER:
+            continue
+        g["at"] = iso(at)
         out.append(g)
-    return sorted(out, key=lambda g: g["what"])
+    return sorted(out, key=lambda g: (g["what"] == WINDOW, g["what"]))
+
+
+def quota_refusal(provider: str, units: int) -> str | None:
+    """Why not to call: the provider itself said its plan's quota is used up, and that period hasn't ended yet."""
+    for q in _reported(provider):
+        if q["what"] == WINDOW or q.get("remaining") is None or "reset_at" not in q:
+            continue
+        need = units if "unit" in q["what"] else 1
+        if q["remaining"] < need:
+            return f"the plan's {q['what']} are used up until {q['reset_at'][:16].replace('T', ' ')} UTC (as the provider said)"
+    return None
 
 
 # ---------------------------------------------------------------- report
@@ -202,49 +254,67 @@ def _configured(key: str) -> bool:
     }.get(key, lambda: True)()
 
 
+def _pct(used: float, cap: float) -> int:
+    """Rounded down, for display: 99.6% shows as 99, not as a limit reached that isn't."""
+    return min(math.floor(100 * used / cap + 1e-9), 999) if cap > 0 else 100
+
+
 def _limit(key: str, month: dict, now: datetime) -> dict | None:
-    """The limit a source is held to, how much of it is used, and where the month ends at the pace so far."""
+    """The limit a source is held to, how much of it is used, and where the month ends at the pace so far.
+    "full": not even the cheapest call fits in what is left, so nothing more is called (from the exact numbers,
+    as the guards decide). "warn": 80% or more used."""
     first, _nxt, days = _month_bounds(now)
     if key == "transitous":
         cap = int(config.TRANSITOUS_MAX_PLANS_PER_DAY)
         used = int(db.cache_get(f"transitous-plans-{now.date().isoformat()}") or 0)
         return {"unit": "plans", "per": "day", "cap": cap, "ceiling": cap, "used": used, "own": False,
-                "pct": round(100 * used / cap) if cap else 100, "left": max(cap - used, 0)}
+                "pct": _pct(used, cap), "left": max(cap - used, 0), "full": used >= cap,
+                "warn": cap <= 0 or used >= cap * WARN_PCT / 100}
     if key == "flightaware":
         cap, used, ceiling, unit = fa_budget(), round(month["cost"], 3), float(config.FLIGHTAWARE_BUDGET_USD), "usd"
-        pct = round(100 * used / cap) if cap > 0 else 100  # a $0 budget: nothing is ever called
         cheapest = 0.005  # one page of flights
     elif key == "aerodatabox":
-        cap, used, ceiling, unit = adb_cap(), int(month["calls"]), int(config.AERODATABOX_MAX_UNITS or 0), "units"
-        pct = round(100 * used / cap) if cap else None  # 0: no cap
+        cap, used, ceiling, unit = adb_cap(), int(month["calls"]), adb_ceiling(), "units"
         cheapest = 2  # one flight status
     else:
         return None
     start = datetime.combine(first, datetime.min.time(), tzinfo=now.tzinfo)
     elapsed = max((now - start).total_seconds() / 86400, 1.0)  # a day at least, so the 1st doesn't project wildly
     pace = used / elapsed * days
-    return {"unit": unit, "per": "month", "cap": cap, "ceiling": ceiling, "used": used, "pct": pct,
-            "left": (round(max(cap - used, 0), 3) if unit == "usd" else max(cap - used, 0)) if (cap or unit == "usd") else None,
-            "projected": round(pace, 2) if unit == "usd" else round(pace), "own": cap != ceiling,
-            # not even the cheapest call fits in what is left: stopped, though under 100%
-            "full": pct is not None and (pct >= 100 or cap - used < cheapest - 1e-9)}
+    out = {"unit": unit, "per": "month", "cap": cap, "ceiling": ceiling, "used": used, "own": cap != ceiling,
+           "projected": round(pace, 2) if unit == "usd" else round(pace)}
+    if cap is None:  # AeroDataBox with no cap in the .env file and none set in the app
+        return {**out, "pct": None, "left": None, "full": False, "warn": False}
+    left = max(cap - used, 0)
+    return {**out, "pct": _pct(used, cap), "left": round(left, 3) if unit == "usd" else left,
+            "full": cap - used < cheapest - 1e-9, "warn": cap <= 0 or used >= cap * WARN_PCT / 100}
 
 
-def _status(entry: dict) -> str:
+def _status(entry: dict) -> tuple[str, dict | None]:
+    """ok, warn, stop, paused or off, and why: NaspiFly's own limit, or what the provider said is left."""
     if not entry["configured"]:
-        return "off"
+        return "off", None
     if entry.get("paused"):
-        return "paused"
+        return "paused", None
     lim = entry.get("limit")
-    if lim and lim.get("pct") is not None:
-        if lim["pct"] >= 100 or lim.get("full"):
-            return "stop"
-        if lim["pct"] >= WARN_PCT:
-            return "warn"
+    if lim and lim.get("full"):
+        return "stop", {"reason": "limit"}
+    worst = None
     for q in entry.get("reported") or []:
-        if q.get("limit") and q.get("remaining") is not None and q["remaining"] <= q["limit"] * (100 - WARN_PCT) / 100:
-            return "warn"
-    return "ok"
+        if q["what"] == WINDOW or not q.get("limit") or q.get("remaining") is None or "reset_at" not in q:
+            continue
+        need = (2 if entry["key"] == "aerodatabox" else 1) if "unit" in q["what"] else 1
+        said = {"reason": "provider", "what": q["what"], "remaining": q["remaining"], "limit": q["limit"],
+                "reset_at": q["reset_at"]}
+        if q["remaining"] < need:
+            return "stop", said
+        if q["remaining"] <= q["limit"] * (100 - WARN_PCT) / 100 and worst is None:
+            worst = said
+    if lim and lim.get("warn"):
+        return "warn", {"reason": "limit"}
+    if worst:
+        return "warn", worst
+    return "ok", None
 
 
 def report(now: datetime | None = None) -> dict:
@@ -262,7 +332,7 @@ def report(now: datetime | None = None) -> dict:
                  "today": {"calls": int(day["calls"]), "cost": round(day["cost"], 3)},
                  "series": _series(key, now, "cost" if key == "flightaware" else "calls"),
                  "series_unit": "usd" if key == "flightaware" else ("units" if key == "aerodatabox" else "calls"),
-                 "reported": _reported(key), "pausable": key in PAUSABLE, "paused": key in paused}
+                 "reported": _reported(key, now), "pausable": key in PAUSABLE, "paused": key in paused}
         if key == "aerodatabox":
             via = config.AERODATABOX_VIA
             entry["via"] = via
@@ -271,7 +341,7 @@ def report(now: datetime | None = None) -> dict:
         if key == "tfl":
             entry["app_key"] = bool(config.TFL_APP_KEY)
         entry["limit"] = _limit(key, month, now)
-        entry["status"] = _status(entry)
+        entry["status"], entry["why"] = _status(entry)
         out.append(entry)
     since = (db.row("SELECT MIN(day) AS d FROM usage_day") or {}).get("d")
     return {"month": month_key(now), "month_days": days, "day_of_month": now.day,
@@ -280,12 +350,13 @@ def report(now: datetime | None = None) -> dict:
             "warn_pct": WARN_PCT, "providers": out, "at": iso(now)}
 
 
-def warnings(now: datetime | None = None) -> list[dict]:
-    """Paid sources past the warning line or paused, for the nudge on the home screen."""
+def warnings(rep: dict | None = None) -> list[dict]:
+    """Paid sources near or at a limit, theirs or NaspiFly's, for the nudge on the home screen."""
     out = []
-    for e in report(now)["providers"]:
+    for e in (rep or report())["providers"]:
         if e["kind"] == "paid" and e["status"] in ("warn", "stop"):
-            out.append({"key": e["key"], "name": e["name"], "status": e["status"], "pct": (e.get("limit") or {}).get("pct")})
+            out.append({"key": e["key"], "name": e["name"], "status": e["status"],
+                        "pct": (e.get("limit") or {}).get("pct"), "why": e.get("why"), "via": e.get("via")})
     return out
 
 
@@ -304,7 +375,7 @@ async def check_alerts(now: datetime | None = None) -> int:
         lim = e.get("limit")
         if e["kind"] != "paid" or not e["configured"] or e["paused"] or not lim or lim.get("pct") is None:
             continue
-        level = 100 if lim["pct"] >= 100 or lim.get("full") else (WARN_PCT if lim["pct"] >= WARN_PCT else 0)
+        level = 100 if lim.get("full") else (WARN_PCT if lim.get("warn") else 0)
         if not level:
             continue
         key = f"usage-alert-{e['key']}-{rep['month']}-{level}"

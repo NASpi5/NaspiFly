@@ -37,9 +37,12 @@ async def _get(path: str, params: dict | None = None, units: int = STATUS_UNITS)
         raise NotConfigured(PROVIDER, "AERODATABOX_API_KEY not set")
     if usage.is_paused(PROVIDER):
         raise ProviderError(PROVIDER, "paused in Settings, Usage and limits")
-    cap = usage.adb_cap()
-    if cap and units_this_month() + units > cap:
+    cap = usage.adb_cap()  # None: no cap; 0 set in the app: nothing at all
+    if cap is not None and units_this_month() + units > cap:
         raise ProviderError(PROVIDER, f"monthly cap of {cap} units reached")
+    said = usage.quota_refusal(PROVIDER, units)  # the marketplace's own count, its period may not be the calendar month
+    if said:
+        raise ProviderError(PROVIDER, said)
     base, headers = _endpoint()
     resp = await request(PROVIDER, "GET", base + path, params=params, headers=headers, retries=1)
     db.add_usage(PROVIDER, units, 0)
