@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import date, timedelta
 
 from . import db, refdata
 from .providers import aerodatabox, flightaware, hsp
@@ -75,7 +75,59 @@ def panel_from_observations(obs: list[dict], limit: float, label: str, source: s
         "recent": [{"date": o.get("service_date"), "delay": o["arr_delay"] if o["arr_delay"] is not None else o["dep_delay"],
                     "cancelled": bool(o["cancelled"])} for o in recent],
         "estimated": False,
+        "why": why_late(obs),
     }
+
+
+WHY_RUNS = 5        # runs with both a departure and an arrival delay before anything is said
+WHY_MIN = 5         # minutes: less than this is on time for these sentences
+WHY_DAY_RUNS = 10   # runs before one weekday is singled out
+WHY_DAY_WORSE = 10  # minutes worse than usual for a weekday to be named
+WEEKDAYS = ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"]
+
+
+def _arrives(m: int) -> str:
+    return f"arrives {m} min late" if m > 0 else ("arrives on time" if m == 0 else f"arrives {-m} min early")
+
+
+def _weekday(day) -> int | None:
+    try:
+        return date.fromisoformat(str(day)[:10]).weekday()
+    except ValueError:
+        return None
+
+
+def why_late(obs: list[dict]) -> list[str]:
+    """Why it's usually late, in plain sentences, from the runs themselves: whether the delay starts before it
+    leaves or builds up on the way, a weekday that is much worse, and cancellations. Nothing is said unless
+    at least WHY_RUNS runs have both a departure and an arrival delay."""
+    runs = [o for o in obs if not o["cancelled"] and o["dep_delay"] is not None and o["arr_delay"] is not None]
+    if len(runs) < WHY_RUNS:
+        return []
+    out = []
+    dep = percentile(sorted(float(o["dep_delay"]) for o in runs), 0.5)
+    arr = percentile(sorted(float(o["arr_delay"]) for o in runs), 0.5)
+    n, m = round(dep), round(arr)
+    if dep >= WHY_MIN and dep - arr >= WHY_MIN:
+        out.append(f"It usually makes up time on the way: leaves {n} min late, {_arrives(m)}.")
+    elif dep >= WHY_MIN:
+        where = "at the gate" if runs[0].get("kind") == "flight" else "at the station"
+        out.append(f"Delays start {where}: it usually leaves {n} min late and {_arrives(m)}.")
+    elif arr >= WHY_MIN:
+        out.append(f"Delays build up on the way: it leaves on time but arrives {m} min late.")
+    if len(runs) >= WHY_DAY_RUNS:
+        days: dict[int, list[float]] = {}
+        for o in runs:
+            wd = _weekday(o.get("service_date"))
+            if wd is not None:
+                days.setdefault(wd, []).append(float(o["arr_delay"]))
+        worst = max(((percentile(sorted(v), 0.5), wd, len(v)) for wd, v in days.items() if len(v) >= 2), default=None)
+        if worst and worst[0] >= WHY_MIN and worst[0] >= arr + WHY_DAY_WORSE:
+            out.append(f"Worst on {WEEKDAYS[worst[1]]}: a median of {round(worst[0])} min late ({worst[2]} runs).")
+    cancelled = sum(1 for o in obs if o["cancelled"])
+    if cancelled >= 2:
+        out.append(f"{cancelled} of the last {len(obs)} runs were cancelled.")
+    return out
 
 
 def verdict(panel: dict | None) -> dict:

@@ -22,6 +22,7 @@ os.environ.update({
     "HSP_API_KEY": "hsp-test",
     "LDB_API_KEY": "ldb-test",
     "TRANSITOUS_CONTACT": "https://github.com/example/puntuale",
+    "KIT_URL": "http://kit.test",
 })
 
 import httpx  # noqa: E402
@@ -40,6 +41,10 @@ class Mock:
         self.adsb = {"ac": [], "msg": "No error", "now": 0, "total": 0}
         self.adsb_asked: list[str] = []
         self.metar: list = []
+        self.kit = self.kit_state()
+        self.kit_down = False
+        self.kit_patches: list[dict] = []
+        self.kit_ops: set[str] = set()
 
     def fa_inbound(self):
         """The flight bringing the plane for today's FR8346 in from Bari: due in 50 min late."""
@@ -53,6 +58,54 @@ class Mock:
                 "scheduled_in": z(up - timedelta(minutes=40)), "estimated_in": z(up + timedelta(minutes=10)),
                 "departure_delay": 50 * 60, "arrival_delay": 50 * 60, "status": "En Route / Delayed",
                 "cancelled": False, "diverted": False}
+
+    # --- Kit (the packing and locker app on the same Pi) -----------------
+    @staticmethod
+    def kit_state():
+        """Two luggage places, the gym bag and a gym locker with a PIN, and a code-only locker."""
+        item = lambda iid, name, loc, qty, **more: {"id": iid, "name": name, "kind": "count", "qty": qty, "min": 0,  # noqa: E731
+                                                    "remind": False, "icon": "package", "loc": loc,
+                                                    "created": 1765000000000, "updated": 1765000000000, **more}
+        return {"rev": 41, "locations": [
+            {"id": "bag", "name": "Gym bag", "short": "Gym bag", "icon": "bag", "tone": 5},
+            {"id": "gym", "name": "Gym locker", "short": "Gym", "icon": "locker", "tone": 0, "pin": "4821"},
+            {"id": "backpack", "name": "Backpack", "short": "Backpack", "icon": "backpack", "tone": 2, "group": "luggage"},
+            {"id": "case1", "name": "Suitcase 1", "short": "Suitcase 1", "icon": "suitcase", "tone": 1, "group": "luggage"},
+        ], "items": [
+            item("a1b2c3d4", "Towel", "bag", 1, min=1, remind=True),
+            item("0a0b0c0d", "Passport", "backpack", 0),
+            item("1a1b1c1d", "Phone charger", "backpack", 1),
+            item("2a2b2c2d", "Swimsuit", "case1", 0, note="the blue one"),
+            item("3a3b3c3d", "Socks", "case1", 3),
+        ], "lockers": [{"id": "9f9f9f9f", "name": "Locker 12", "pin": "7305"}],
+            "remind": {"at": "20:00", "topic": "kit", "ready": True, "last": None}}
+
+    def kit_api(self, request: httpx.Request) -> httpx.Response:
+        if self.kit_down:
+            raise httpx.ConnectError("Connection refused", request=request)
+        assert "sec-fetch-site" not in request.headers  # Kit refuses cross-site requests
+        path = request.url.path
+        if request.method == "GET" and path == "/api/state":
+            return httpx.Response(200, json=self.kit)
+        m = re.fullmatch(r"/api/items/([a-f0-9]{8})", path)
+        if request.method == "PATCH" and m:
+            if "application/json" not in request.headers.get("content-type", ""):
+                return httpx.Response(415, json={"error": "JSON only"})
+            op = request.headers.get("x-kit-op")
+            if op is not None and not re.fullmatch(r"[a-f0-9]{8,32}", op):
+                return httpx.Response(400, json={"error": "bad X-Kit-Op"})
+            body = json.loads(request.content)
+            self.kit_patches.append({"id": m.group(1), "body": body, "op": op})
+            it = next((x for x in self.kit["items"] if x["id"] == m.group(1)), None)
+            if it is None:
+                return httpx.Response(404, json={"error": "that item is gone"})
+            if op not in self.kit_ops:
+                it["qty"] = max(0, min(999, int(body["qty"])))
+                self.kit["rev"] += 1
+                if op:
+                    self.kit_ops.add(op)
+            return httpx.Response(200, json={"item": it, "rev": self.kit["rev"]})
+        return httpx.Response(404, json={"error": "not found"})
 
     # --- fixtures -------------------------------------------------------
     def fa_flights(self):
@@ -404,6 +457,8 @@ class Mock:
             assert request.headers.get("Authorization") == "Bearer tk_test"
             self.ntfy.append(json.loads(request.content))
             return httpx.Response(200, json={"id": "abc"})
+        if host == "kit.test":
+            return self.kit_api(request)
         if host == "api.postcodes.io":
             return httpx.Response(200, json={"result": {"postcode": "WC1B 3DG", "latitude": 51.5194, "longitude": -0.1270, "admin_district": "Camden"}})
         return httpx.Response(599, text=f"unmocked {request.method} {request.url}")
@@ -416,10 +471,11 @@ def mock(monkeypatch):
     real = httpx.AsyncClient  # the app builds its own client (its User-Agent, timeouts); only the wire is replaced
     monkeypatch.setattr(h.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(m.handler), **kw))
     h._client = None
-    from app.providers import hsp, transitous
+    from app.providers import hsp, kit, transitous
     hsp.MIN_INTERVAL_S = 0
     hsp._lock = None
     transitous._versions.clear()
+    kit.forget()
     yield m
     h._client = None
 

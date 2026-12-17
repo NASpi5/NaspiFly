@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from . import (archive, booking, config, db, explain, italy, itinerary, live, livemap, lookup, photos, refdata, reminders,
                routing, scheduler, stats, tickets, wrapped)
-from .providers import adsb, aerodatabox, flightaware, hsp, ldb, metar, ntfy, rfi, transitous
+from .providers import adsb, aerodatabox, flightaware, hsp, kit, ldb, metar, ntfy, rfi, transitous
 from .providers.http import ProviderError, aclose, json_body, request
 from .util import haversine_km, iso, local_span, now_utc, parse_dt, parse_hhmm, tz
 
@@ -96,6 +96,7 @@ def get_config():
             "tfl": {"configured": True, "app_key": bool(config.TFL_APP_KEY), "calls": db.get_usage("tfl")["calls"]},
             "transitous": {"configured": transitous.configured(), "calls": db.get_usage("transitous")["calls"]},
             "ntfy": {"configured": ntfy.configured(), "topic": config.NTFY_TOPIC, "calls": db.get_usage("ntfy")["calls"]},
+            "kit": {"configured": kit.configured()},
         },
     }
 
@@ -592,6 +593,10 @@ class TripPatch(BaseModel):
     date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     dep_time: str | None = Field(default=None, max_length=5)
     arr_time: str | None = Field(default=None, max_length=5)
+    kit_bags: list[str] | None = None
+
+
+KIT_BAG = re.compile(r"^[a-z0-9]{1,16}$")
 
 
 @app.put("/api/trips/{tid}")
@@ -625,6 +630,10 @@ async def update_trip(tid: int, body: TripPatch):
         patch.update({"stay_name": None, "stay_lat": None, "stay_lon": None})
     if body.live_alerts is not None:
         db.merge_options(tid, {"live_alerts": body.live_alerts})
+    if body.kit_bags is not None:  # Kit's bags this trip takes; [] is none of them
+        if len(body.kit_bags) > 8 or not all(isinstance(b, str) and KIT_BAG.match(b) for b in body.kit_bags):
+            raise ValueError("Kit bags: up to 8, each named by its Kit id (like case1).")
+        db.merge_options(tid, {"kit_bags": list(dict.fromkeys(body.kit_bags))})
     retime = body.date or body.dep_time or body.arr_time
     if retime:
         day = body.date or trip["local_date"]
@@ -748,6 +757,31 @@ async def notify_test():
     await ntfy.send("Puntuale is connected 🛂", "Reminders and live alerts will arrive here.", ["white_check_mark"], 3,
                     f"{config.CLICK_URL}/" if config.CLICK_URL else None)
     return {"ok": True, "topic": config.NTFY_TOPIC}
+
+
+# ---------------------------------------------------------------- Kit, the packing app on this Pi
+
+@app.get("/api/kit")
+async def kit_state():
+    """Kit's bags and what's packed. Kit being down is said, never a failure: the trip's own list still works."""
+    if not kit.configured():
+        return {"configured": False, "pieces": [], "error": None}
+    try:
+        return {"configured": True, "pieces": await kit.pieces(), "error": None}
+    except ProviderError as exc:
+        log.info("Kit: %s", exc.message)
+        return {"configured": True, "pieces": [], "error": exc.message}
+
+
+class KitTick(BaseModel):
+    packed: bool
+
+
+@app.put("/api/kit/items/{item_id}")
+async def kit_tick(item_id: str, body: KitTick):
+    if not kit.configured():
+        raise HTTPException(404, "Kit isn't set up (KIT_URL).")
+    return {"item": await kit.set_packed(item_id, body.packed)}
 
 
 # ---------------------------------------------------------------- archive and the year in travel

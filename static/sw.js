@@ -35,7 +35,8 @@ self.addEventListener("fetch", (e) => {
     return;
   }
   if (url.pathname.startsWith("/api/")) {
-    const cacheable = /^\/api\/(trips(\/\d+(\/(stats|routes|photo|live|map))?)?|config|settings)$/.test(url.pathname) && !url.search.includes("refresh");
+    // /api/kit: Kit's bags as last seen, so the packing list still shows them with no signal
+    const cacheable = /^\/api\/(trips(\/\d+(\/(stats|routes|photo|live|map))?)?|config|settings|kit)$/.test(url.pathname) && !url.search.includes("refresh");
     if (!cacheable) return;
     e.respondWith(fetch(e.request).then((resp) => {
       if (resp.ok) { const copy = resp.clone(); caches.open(DATA).then((c) => c.put(e.request, copy)); }

@@ -39,8 +39,15 @@ def click_url(trip_id: int) -> str | None:
     return f"{config.CLICK_URL}/#/trip/{trip_id}" if config.CLICK_URL else None
 
 
-def _unpacked(trip: dict) -> list[str]:
-    return [c.get("text") for c in trip.get("checklist") or [] if c.get("text") and not c.get("done")]
+def _unpacked(trip: dict, extra: list[str] | None = None) -> list[str]:
+    """What's still to pack: the trip's own list, then what Kit's bags for the trip still miss, each thing once."""
+    out, seen = [], set()
+    for text in [c.get("text") for c in trip.get("checklist") or [] if not c.get("done")] + list(extra or []):
+        key = " ".join(str(text or "").split()).casefold()
+        if key and key not in seen:
+            seen.add(key)
+            out.append(str(text).strip())
+    return out
 
 
 def plan_auto(trip: dict, settings: dict) -> list[dict]:
@@ -91,12 +98,14 @@ def add_custom(trip_id: int, text: str, due_utc: datetime) -> int:
                       (trip_id, "custom", text.strip()[:200], iso(due_utc)))
 
 
-def render(rem: dict, trip: dict, stats_line: str = "", live: dict | None = None) -> dict:
-    """Build the ntfy message at send time, so it reflects the current checklist and live data."""
+def render(rem: dict, trip: dict, stats_line: str = "", live: dict | None = None,
+           extra_unpacked: list[str] | None = None) -> dict:
+    """Build the ntfy message at send time, so it reflects the current checklist and live data.
+    extra_unpacked: what Kit says is still to go into the trip's bags."""
     zone_dep = trip.get("dep_tz") or config.HOME_TZ
     dep_t = fmt_local(trip["sched_dep"], zone_dep)
     where = trip.get("dep_name") or trip.get("dep_code") or ""
-    pack = _unpacked(trip)
+    pack = _unpacked(trip, extra_unpacked)
     pack_line = ("Pack: " + " · ".join(pack)) if pack else ""
     title_trip = trip_title(trip)
     kind = rem["kind"]

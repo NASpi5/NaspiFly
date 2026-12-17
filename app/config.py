@@ -84,6 +84,10 @@ ADSB_URLS = [u.strip().rstrip("/") for u in env("ADSB_URLS", "https://api.adsb.l
 AIRPORT_WEATHER = env_on("AIRPORT_WEATHER")
 METAR_URL = env("METAR_URL", "https://aviationweather.gov/api/data/metar").rstrip("/")
 
+# Kit, your packing app on the same Pi: its luggage lists show on the trip page and in the packing pushes.
+# Kit only answers on loopback, so this is http://127.0.0.1:8330. Empty switches the link off.
+KIT_URL = env("KIT_URL", "").rstrip("/")
+
 # TfL Unified API (app key optional, raises rate limits)
 TFL_APP_KEY = env("TFL_APP_KEY")
 

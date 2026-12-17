@@ -7,7 +7,7 @@ import logging
 from datetime import timedelta
 
 from . import archive, config, db, italy, itinerary, live, photos, refdata, reminders, stats
-from .providers import flightaware, ntfy
+from .providers import flightaware, kit, ntfy
 from .providers.http import ProviderError
 from .util import iso, now_utc, parse_dt, tz
 
@@ -51,7 +51,8 @@ async def send_due_reminders(now=None) -> int:
         except Exception:  # noqa: BLE001 - the reminder goes out without the history line
             log.exception("history for the night-before reminder of trip %s failed", trip["id"])
             st = {}
-        msg = reminders.render(rem, trip, stats.one_liner(st) if st else "", live.get_cached(trip["id"]))
+        extra = await kit_unpacked(trip) if rem["kind"] in ("night_before", "leave") else []
+        msg = reminders.render(rem, trip, stats.one_liner(st) if st else "", live.get_cached(trip["id"]), extra)
         try:
             await ntfy.send(msg["title"], msg["message"], msg["tags"], msg["priority"], msg["click"])
         except ProviderError as exc:  # stays pending: tried again every tick until it is STALE_AFTER late
@@ -60,6 +61,17 @@ async def send_due_reminders(now=None) -> int:
         db.execute("UPDATE reminders SET status='sent', sent=? WHERE id=?", (iso(now_utc()), rem["id"]))
         sent += 1
     return sent
+
+
+async def kit_unpacked(trip: dict) -> list[str]:
+    """What Kit says is still to go into the trip's bags. Kit being down never holds a push back."""
+    if not kit.configured():
+        return []
+    try:
+        return kit.unpacked_for(trip, await kit.pieces())
+    except Exception as exc:  # noqa: BLE001 - the push goes with the trip's own list
+        log.warning("packing push without Kit's bags: %s", getattr(exc, "message", None) or exc.__class__.__name__)
+        return []
 
 
 def upcoming_trips(now, days_ahead: int) -> list[dict]:

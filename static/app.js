@@ -707,6 +707,7 @@ async function viewTrip(id) {
   const load = (refresh) => {
     const r = refresh ? "?refresh=1" : "";
     return Promise.all([
+      loadKit(t),
       api(`/trips/${id}/stats${r}`).then(shown(renderPunct)).catch(shown((e) => { $("#c-punct").innerHTML = `<h2>How punctual it is</h2><div class="panel"><p class="err">${esc(e.message)}</p></div>`; })),
       api(`/trips/${id}/routes${r}`).then(shown((d) => renderRoutes(d, t))).catch(shown((e) => { $("#c-routes").innerHTML = fold(onwardTitle(t), "Couldn't load routes", `<div class="panel"><p class="err">${esc(e.message)}</p></div>`); })),
       // opening a trip offline is normal and the status box says when it was last updated; a refresh you asked for reports its failure
@@ -1088,6 +1089,9 @@ function panelBody(p, main) {
     html += `<div class="stack">${p.buckets.filter((b) => b.pct > 0).map((b) => `<span class="${tone[b.tone]}" style="width:${b.pct}%"></span>`).join("")}</div>
       <div class="legend">${p.buckets.filter((b) => b.count > 0).map((b) => `<span><i class="${tone[b.tone]}"></i>${esc(b.label)} ${Math.round(b.pct)}%</span>`).join("")}</div>`;
   }
+  if (main && p.why && p.why.length) {
+    html += `<div class="why hist"><p class="why-h">Why it's late</p><ul>${p.why.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>`;
+  }
   if (p.percentiles && p.percentiles.length && !main) {
     const pick = p.percentiles.filter((x) => [50, 75, 90].includes(x.p));
     html += `<p class="note">${pick.map((x) => `P${x.p}: ${esc(delayTxt(x.min))}`).join(", ")}</p>`;
@@ -1252,13 +1256,71 @@ function renderReminders(t) {
   });
 }
 
-function renderChecklist(t) {
+/* ---------------------------------------------------------------- packing: Kit's bags, then the trip's own list
+   Kit is the packing app on the same Pi. Choose which of its bags this trip takes and tick what's in them: the tick
+   is saved in Kit. Without Kit (not set up, not answering, offline with nothing kept) the trip's own list works alone. */
+const kitSetUp = () => !!(state.config && state.config.providers && state.config.providers.kit && state.config.providers.kit.configured);
+
+function kitChosen(t, pieces) {
+  const want = t.options && Array.isArray(t.options.kit_bags) ? t.options.kit_bags : null;
+  return want ? pieces.filter((p) => want.includes(p.id)) : pieces.filter((p) => p.total);  // until you choose: every bag with something in it
+}
+
+async function loadKit(t, quiet) {
+  if (t.state === "past") return;  // ticking would change the bags you have now
+  const here = stillHere();
+  let d;
+  try { d = await api("/kit"); } catch (e) {  // offline with no copy kept (the server itself never fails this one)
+    if (quiet || !here() || !kitSetUp()) return;
+    d = { configured: true, pieces: null, error: null };
+  }
+  if (!here() || !d.configured || (t.kitBusy || 0) > 0) return;
+  const same = t.kit && JSON.stringify(t.kit) === JSON.stringify(d);
+  t.kit = d;
+  if (!same) renderChecklist(t, true);
+}
+
+function kitHtml(t) {
+  const k = t.kit;
+  if (!k) return "";
+  if (!k.pieces || k.error) {
+    const why = k.error ? `${/^kit\b/i.test(k.error) ? cap(k.error) : `Kit: ${k.error}`}.` : "Kit's bags show here once this page has been opened online.";
+    return `<p class="note kit-note">${ic("luggage", "sm")}<span>${esc(why)} This trip's own list still works.</span></p><hr class="soft">`;
+  }
+  if (!k.pieces.length) return `<p class="note kit-note">${ic("luggage", "sm")}<span>Kit has no luggage yet: add a bag in its Luggage section.</span></p><hr class="soft">`;
+  const chosen = kitChosen(t, k.pieces), ids = chosen.map((p) => p.id);
+  const chips = k.pieces.map((p) => {
+    const on = ids.includes(p.id);
+    return `<button type="button" class="kbag${on ? " on" : ""}" data-kb="${esc(p.id)}" aria-pressed="${on}">${ic("luggage", "sm")}${esc(p.name)}<small>${p.packed}/${p.total}</small></button>`;
+  }).join("");
+  const bags = chosen.map((p) => `<h4 class="kit-bag">${esc(p.name)}<span>${p.packed} of ${p.total} packed</span></h4>
+    ${p.items.length ? `<ul class="list">${p.items.map((it) => `<li class="${it.packed ? "done" : ""}"><button type="button" class="check ${it.packed ? "on" : ""}" data-ki="${esc(it.id)}"
+      aria-pressed="${it.packed}" aria-label="Packed: ${esc(it.name)}">${it.packed ? ic("check") : ""}</button>
+      <div class="grow t1">${esc(it.name)}${it.qty > 1 ? ` <span class="muted">×${it.qty}</span>` : ""}</div></li>`).join("")}</ul>`
+      : `<p class="note">Nothing in it in Kit yet.</p>`}`).join("");
+  return `<div class="kit"><h3 class="kit-h">From Kit</h3>
+    <div class="kit-bags" role="group" aria-label="Bags this trip takes">${chips}</div>
+    ${bags || `<p class="note">No Kit bags for this trip. Tap a bag to take it.</p>`}</div>
+    <hr class="soft"><h3 class="kit-h">For this trip</h3>`;
+}
+
+function renderChecklist(t, keep) {
   const el = $("#c-check");
+  if (!el) return;
   const items = t.checklist || [];
-  el.innerHTML = fold("Packing list", `${items.filter((i) => i.done).length} of ${items.length} packed`, `<div class="panel"><ul class="list">${items.map((it, i) => `<li class="${it.done ? "done" : ""}"><button class="check ${it.done ? "on" : ""}" data-ci="${i}" aria-label="Packed">${it.done ? ic("check") : ""}</button>
-      <div class="grow t1">${esc(it.text)}</div><button class="icon-btn" data-cd="${i}" aria-label="Remove">${ic("delete", "sm")}</button></li>`).join("")}</ul>
-    <div class="row" style="grid-template-columns:1fr auto;align-items:end"><input class="in" id="c-new" placeholder="Add item" maxlength="60"><button class="btn tonal" id="c-add">${ic("add")}</button></div>
-    <p class="note">Unpacked items go into the night-before and time-to-leave pushes.</p></div>`);
+  const k = t.kit && t.kit.pieces && !t.kit.error ? kitChosen(t, t.kit.pieces) : [];
+  const packed = items.filter((i) => i.done).length + k.reduce((n, p) => n + p.packed, 0);
+  const total = items.length + k.reduce((n, p) => n + p.total, 0);
+  // An answer landing while you're in the list keeps your place: the button you were on, what you were typing.
+  const act = document.activeElement, typed = keep && $("#c-new") ? $("#c-new").value : "";
+  const back = act && el.contains(act) ? ["ki", "kb", "ci"].find((a) => act.dataset[a] != null) : null;
+  const backSel = back ? `[data-${back}="${CSS.escape(act.dataset[back])}"]` : act && act.id === "c-new" ? "#c-new" : null;
+  el.innerHTML = fold("Packing list", `${packed} of ${total} packed`, `<div class="panel">${kitHtml(t)}<ul class="list">${items.map((it, i) => `<li class="${it.done ? "done" : ""}"><button type="button" class="check ${it.done ? "on" : ""}" data-ci="${i}" aria-pressed="${!!it.done}" aria-label="Packed: ${esc(it.text)}">${it.done ? ic("check") : ""}</button>
+      <div class="grow t1">${esc(it.text)}</div><button class="icon-btn" data-cd="${i}" aria-label="Remove ${esc(it.text)}">${ic("delete", "sm")}</button></li>`).join("")}</ul>
+    <div class="row" style="grid-template-columns:1fr auto;align-items:end"><input class="in" id="c-new" placeholder="Add item" aria-label="Add an item to this trip's list" maxlength="60"><button class="btn tonal" id="c-add" aria-label="Add">${ic("add")}</button></div>
+    <p class="note">Unpacked items${k.length ? ", Kit's too," : ""} go into the night-before and time-to-leave pushes.</p></div>`);
+  if (typed) $("#c-new").value = typed;
+  if (backSel && $(backSel, el)) $(backSel, el).focus({ preventScroll: true });
   const save = async () => {
     const here = stillHere();
     try { const nt = await api(`/trips/${t.id}`, { method: "PUT", body: { checklist: t.checklist } }); t.checklist = nt.checklist; }
@@ -1270,6 +1332,48 @@ function renderChecklist(t) {
   const add = () => { const v = $("#c-new").value.trim(); if (!v) return; t.checklist.push({ text: v, done: false }); save(); };
   $("#c-add").addEventListener("click", add);
   $("#c-new").addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
+  $$("[data-kb]", el).forEach((b) => b.addEventListener("click", () => kitBag(t, b.dataset.kb)));
+  $$("[data-ki]", el).forEach((b) => b.addEventListener("click", () => kitTick(t, b.dataset.ki)));
+}
+
+/* A bag in or out of this trip: shown at once, saved with the trip, put back if that fails. */
+async function kitBag(t, id) {
+  const pieces = t.kit.pieces, before = { ...(t.options || {}) };
+  const now = kitChosen(t, pieces).map((p) => p.id);
+  const next = pieces.map((p) => p.id).filter((x) => (x === id ? !now.includes(x) : now.includes(x)));
+  const here = stillHere();
+  t.options = { ...before, kit_bags: next };
+  renderChecklist(t, true);
+  try { const nt = await api(`/trips/${t.id}`, { method: "PUT", body: { kit_bags: next } }); t.options = nt.options || t.options; }
+  catch (e) {
+    t.options = before;
+    toast(navigator.onLine ? e.message : "You're offline: the bags for this trip weren't saved.");
+  }
+  if (here()) renderChecklist(t, true);
+}
+
+/* A tick in Kit: shown at once, put back with a toast when Kit doesn't take it (offline, Kit down). */
+async function kitTick(t, id) {
+  const p = t.kit.pieces.find((x) => x.items.some((i) => i.id === id));
+  if (!p) return;
+  const it = p.items.find((i) => i.id === id), was = { ...it };
+  const recount = () => { p.packed = p.items.filter((i) => i.packed).length; };
+  it.packed = !was.packed; it.qty = it.packed ? Math.max(1, was.qty) : 0; recount();
+  const here = stillHere();
+  t.kitBusy = (t.kitBusy || 0) + 1;
+  renderChecklist(t, true);
+  try { Object.assign(it, (await api(`/kit/items/${encodeURIComponent(id)}`, { method: "PUT", body: { packed: it.packed } })).item); }
+  catch (e) {
+    Object.assign(it, was);
+    toast(navigator.onLine ? `Not saved in Kit: ${e.message}` : `You're offline: “${was.name}” wasn't ticked in Kit.`);
+  }
+  recount();
+  t.kitBusy -= 1;
+  if (!here()) return;
+  renderChecklist(t, true);
+  // Once the ticks have settled, read Kit again, so the copy kept for offline use has them.
+  clearTimeout(t.kitSync);
+  if (!t.kitBusy) t.kitSync = setTimeout(() => { if (!t.kitBusy) loadKit(t, true); }, 1500);
 }
 
 function renderDetails(t) {
@@ -1390,6 +1494,8 @@ async function viewSettings() {
       ${prov("rfi", "RFI station boards (Italian trains, live)", `${P.rfi.calls} calls this month`)}
       ${prov("tfl", "TfL journey planner", P.tfl.app_key ? "With app key" : "No app key (lower rate limit)")}
       ${prov("transitous", "Transitous routing and Italian timetables", `${P.transitous.calls} calls this month`)}
+      <div class="provider" id="kit-row"><span class="dot"></span><div class="grow"><div class="t1">Kit (bags to pack)</div>
+        <div class="t2 small muted" aria-live="polite">${P.kit && P.kit.configured ? "Checking…" : "Not set up (KIT_URL)"}</div></div></div>
       <p class="note">Keys live in the .env file on the Pi, never in the app.</p></div>
 
     <div class="card"><h2>Your data</h2>
@@ -1403,6 +1509,16 @@ async function viewSettings() {
       Flight data: FlightAware, AeroDataBox. Italian trains: RFI station boards, timetables via Transitous. Destination photos: Wikimedia Commons contributors, credited on each trip.
       Typeface: Barlow by Jeremy Tribby (SIL Open Font License).</p>
       ${window.PuntualeApp ? `<div class="actions"><button class="btn tonal" id="a-server">Change server address</button></div>` : ""}</div>`;
+
+  // Kit: is it answering, and with how many bags
+  if (P.kit && P.kit.configured) {
+    const say = (on, text) => { const r = $("#kit-row"); if (!r || !here()) return; $(".dot", r).classList.toggle("on", on); $(".t2", r).textContent = text; };
+    api("/kit").then((d) => {
+      const n = (d.pieces || []).length;
+      if (d.error) say(false, cap(d.error.replace(/^Kit isn't answering/, "Not answering")));
+      else say(true, `Connected, ${n} ${n === 1 ? "bag" : "bags"}`);
+    }).catch(() => say(false, "Not answering"));
+  }
 
   // appearance
   const themeNow = () => { try { return localStorage.getItem("theme") || "system"; } catch (e) { return "system"; } };
