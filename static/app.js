@@ -4,7 +4,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const app = $("#app");
-const state = { config: null, places: [], add: { kind: "flight" }, timers: [], onScroll: null };
+const state = { config: null, places: [], add: { kind: "flight" }, timers: [], onScroll: null, cleanup: [], arcYear: null, hash: "", prevHash: "" };
 
 /* ---------------------------------------------------------------- helpers */
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -28,15 +28,23 @@ async function api(path, opts = {}) {
 }
 
 /* What was deleted on the server must not stay in the phone's offline copy (sw.js keeps it in this cache).
-   With a trip id: that trip's answers and the trip list. Without: everything, photos included. */
+   With a trip id: that trip's answers, the trip list and the archive (its entry there no longer opens the trip).
+   Without: everything, photos included. */
+const archived = (path) => path.startsWith("/api/archive") || path.startsWith("/api/wrapped/");
 async function forgetCached(tripId) {
   if (!window.caches) return;
   if (tripId == null) { await caches.delete("puntuale-data-v1"); return; }
   const cache = await caches.open("puntuale-data-v1");
   for (const req of await cache.keys()) {
     const path = new URL(req.url).pathname;
-    if (path === "/api/trips" || path === `/api/trips/${tripId}` || path.startsWith(`/api/trips/${tripId}/`)) await cache.delete(req);
+    if (path === "/api/trips" || path === `/api/trips/${tripId}` || path.startsWith(`/api/trips/${tripId}/`) || archived(path)) await cache.delete(req);
   }
+}
+/* An archive entry added or deleted: the archive and year-in-travel answers kept for offline use are out of date. */
+async function forgetArchive() {
+  if (!window.caches) return;
+  const cache = await caches.open("puntuale-data-v1");
+  for (const req of await cache.keys()) if (archived(new URL(req.url).pathname)) await cache.delete(req);
 }
 
 function toast(msg, ms = 3200) {
@@ -174,7 +182,12 @@ function twoTap(btn, armedHtml, act) {
   });
 }
 
-function clearTimers() { state.timers.forEach(clearInterval); state.timers = []; if (fm.map) { fm.map.destroy(); fm.map = null; } }
+function clearTimers() {
+  state.timers.forEach(clearInterval); state.timers = [];
+  if (fm.map) { fm.map.destroy(); fm.map = null; }
+  // what a page set up outside itself (key listeners, maps, a locked scroll) goes with it
+  state.cleanup.splice(0).forEach((f) => { try { f(); } catch (e) { /* already gone */ } });
+}
 
 /* ---------------------------------------------------------------- chrome */
 const bar = (title) => `<header class="bar"><button class="icon-btn" data-act="back" aria-label="Back">${ic("back")}</button><h1>${title}</h1></header>`;
@@ -337,12 +350,34 @@ async function viewTrips() {
     if (up.length > 1) html += `<h2 class="section-title">Later</h2>` + up.slice(1).map((t) => postcard(t, false)).join("");
   }
   if (past.length) html += `<details class="more"><summary class="past-sum">Past trips (${past.length})</summary><div class="past-list">${past.map(pastRow).join("")}</div></details>`;
+  html += `<div id="home-arc"></div>`;
   if (trips.length && !(state.config && state.config.photos === false)) html += `<p class="credits-note">Photos from Wikimedia Commons. Each trip credits its photographer.</p>`;
   $("main").innerHTML = html;
   revealPhotos();
   const first = $("#first-trip");
   if (first) first.addEventListener("click", () => { location.hash = "#/add"; });
+  homeArchive(trips.length > 0);
   fillPhotos([...up, ...past].map((g) => g.dest));
+}
+
+/* Under the trips: the way into the archive, and in December and January the year in travel. The archive is only
+   asked when the answer changes what shows: with no trips (is there anything archived?) or in the season. */
+async function homeArchive(hasTrips) {
+  const today = todayIso(), y = +today.slice(0, 4), mo = +today.slice(5, 7);
+  const season = mo === 12 ? y : mo === 1 ? y - 1 : null;
+  const link = `<a class="nudge arc-link" href="#/archive">${ic("map", "lg")}<span><b>Archive</b>
+    <span>Every trip you've taken, on a map</span></span></a>`;
+  if (hasTrips) $("#home-arc").innerHTML = link;
+  if (hasTrips && !season) return;
+  const here = stillHere();
+  let a;
+  try { a = await api(`/archive?year=${season || y}`); } catch (e) { return; }  // offline with nothing kept: the link is enough
+  const box = $("#home-arc");
+  if (!here() || !box) return;
+  const card = season && a.trips.some((t) => !t.cancelled) ? `<a class="wr-card" href="#/wrapped/${season}">
+      ${ic(a.trips.some((t) => t.kind === "flight") ? "plane" : "train", "wr-card-ic")}<span class="wr-card-k">${season === y ? "This year" : "Last year"}</span>
+      <b>Your ${season} in travel</b><span class="s">How far you went, where to, and how late</span></a>` : "";
+  box.innerHTML = card + (hasTrips || a.years.length ? link : "");
 }
 
 /* ---------------------------------------------------------------- typeahead */
@@ -1419,6 +1454,491 @@ function renderDetails(t) {
   });
 }
 
+/* ---------------------------------------------------------------- archive: every trip taken, on a map
+   The Pi files a trip here two hours after it gets in, with what really happened; flights from before Puntuale
+   are typed in at the bottom. */
+const fNum = (x, digits = 0) => Number(x).toLocaleString("en-GB", { maximumFractionDigits: digits });
+const plural = (n, one, many = `${one}s`) => `${fNum(n)} ${n === 1 ? one : many}`;
+/* A day the archive keeps as YYYY-MM-DD: the date it was there, whatever the phone's time zone is now. */
+const dayDate = (d, opts) => fmt(`${d}T12:00:00Z`, "UTC", opts);
+const longDate = (d) => dayDate(d, { day: "numeric", month: "short", year: "numeric" });
+const arc = { map: null, ask: 0 };
+
+/* A /api/archive/map answer as map layers. Both directions of a route share one line (and its tap), wider the
+   more you took it; places are bigger the more often you went. */
+function pastLayers(m) {
+  const lines = new Map();
+  for (const r of m.routes) {
+    if (r.dep.lat == null || r.arr.lat == null) continue;
+    const rail = !r.kinds.includes("flight");
+    const key = `${rail ? "rail" : "air"}|${[r.dep.code || r.dep.label, r.arr.code || r.arr.label].sort().join("|")}`;
+    const text = esc(`${r.dep.label} → ${r.arr.label} · ${plural(r.count, rail ? "train" : "flight")} · last ${longDate(r.last_date)}`);
+    const l = lines.get(key);
+    if (l) { l.count += r.count; l.info += `<br>${text}`; continue; }
+    lines.set(key, { a: [r.dep.lat, r.dep.lon], b: [r.arr.lat, r.arr.lon], count: r.count, rail, info: text });
+  }
+  const routes = [...lines.values()].sort((x, y) => x.count - y.count)  // the busiest drawn last, on top
+    .map((l) => ({ a: l.a, b: l.b, colour: l.rail ? "good" : "blue", width: 1.5 + Math.log2(l.count), alpha: 0.85, info: l.info, rail: l.rail }));
+  const places = m.airports.filter((p) => p.lat != null && p.lon != null);
+  const most = Math.max(1, ...places.map((p) => p.visits));
+  const airports = places.map((p) => {
+    const short = String(p.label || "").length <= 4;  // an Italian station is labelled by its name: too long for the map
+    return { lat: p.lat, lon: p.lon, code: p.label || p.code, label: short, colour: p.kind === "station" ? "good" : "ink",
+      r: 3.5 + (most > 1 ? (3.5 * Math.log(p.visits)) / Math.log(most) : 0),
+      info: `<b>${esc(p.name || p.label)}</b><br>${esc([short ? p.label : p.city, plural(p.visits, "visit")].filter(Boolean).join(" · "))}` };
+  });
+  return { routes, airports, fit: airports.map((p) => [p.lat, p.lon]), onRoute: true };
+}
+
+async function viewArchive() {
+  document.title = "Archive | Puntuale";
+  app.innerHTML = bar("Archive") + `<main id="arc"><div id="arc-top"><div class="sk tall"></div></div>
+    <details class="sec fold" id="arc-add">${fold("Add a past flight", "Flights from before Puntuale", addPastHtml())}</details>
+    <div id="arc-list"></div></main>`;
+  bindBar();
+  bindAddPast();
+  state.cleanup.push(() => { if (arc.map) { arc.map.destroy(); arc.map = null; } });
+  loadArchive();
+}
+
+async function loadArchive(focusChip) {
+  const here = stillHere(), mine = ++arc.ask;
+  const y = state.arcYear, q = y ? `?year=${y}` : "";
+  let list, m;
+  try { [list, m] = await Promise.all([api(`/archive${q}`), api(`/archive/map${q}`)]); } catch (e) {
+    if (here() && mine === arc.ask && $("#arc-top")) { $("#arc-top").innerHTML = errorCard(e); $("#arc-list").innerHTML = ""; }
+    return;
+  }
+  if (!here() || mine !== arc.ask) return;  // another page, or another year asked for since
+  if (y && !list.years.includes(y)) { state.arcYear = null; loadArchive(focusChip); return; }  // its last entry has gone
+  renderArchive(list, m, focusChip);
+}
+
+function renderArchive(list, m, focusChip) {
+  const top = $("#arc-top"), box = $("#arc-list");
+  if (!top || !box) return;
+  if (arc.map) { arc.map.destroy(); arc.map = null; }
+  if (!list.years.length) {
+    top.innerHTML = `<div class="empty">${ic("map")}<h2>Nothing here yet</h2><p>Trips come here two hours after they get in,
+      with what really happened: the times, the delay, the plane. Flights from before Puntuale can be added by hand.</p></div>`;
+    box.innerHTML = "";
+    $("#arc-add").open = true;
+    return;
+  }
+  const y = state.arcYear, t = m.totals, L = pastLayers(m);
+  const drawn = L.routes.length > 0 && typeof PMap !== "undefined";
+  const chips = [null, ...list.years].map((v) => `<button type="button" class="ychip" data-year="${v || ""}" aria-pressed="${v === y}">${v || "All"}</button>`).join("");
+  const cells = [[t.flights, t.flights === 1 ? "flight" : "flights"], ...(t.trains ? [[t.trains, t.trains === 1 ? "train" : "trains"]] : []),
+    [t.km, "km"], [t.airports, t.airports === 1 ? "airport" : "airports"], [t.countries, t.countries === 1 ? "country" : "countries"]];
+  const notes = [];
+  if (drawn && L.routes.some((r) => r.rail) && L.routes.some((r) => !r.rail)) notes.push("Flights in blue, trains in green.");
+  if (t.cancelled) notes.push(`${plural(t.cancelled, "cancelled trip")} not counted.`);
+  top.innerHTML = `<div class="arc-years" role="group" aria-label="Which year">${chips}</div>
+    <div class="mapcard arc-map">${drawn ? `<div class="pmap-box tall" role="group" aria-label="Map of ${esc(plural(L.routes.length, "route"))} you've taken"></div>` : ""}
+      <div class="map-stats">${cells.map(([v, l]) => `<div><b>${fNum(v)}</b><span>${l}</span></div>`).join("")}</div>
+      ${notes.length ? `<p class="src">${esc(notes.join(" "))}</p>` : ""}</div>`;
+  if (drawn) {
+    arc.map = PMap.create($(".pmap-box", top), { height: 300 });
+    arc.map.set(L, true);
+  }
+  $$("[data-year]", top).forEach((b) => b.addEventListener("click", () => {
+    const v = b.dataset.year ? +b.dataset.year : null;
+    if (v === state.arcYear) return;
+    state.arcYear = v;
+    $$("[data-year]", top).forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    loadArchive(true);
+  }));
+  if (focusChip) { const b = $(`[data-year="${y || ""}"]`, top); if (b) b.focus({ preventScroll: true }); }
+  box.innerHTML = arcListHtml(list.trips);
+  $$("[data-arc-del]", box).forEach((b) => twoTap(b, `${ic("delete", "sm")} Tap again to delete`, async () => {
+    const here = stillHere();
+    b.disabled = true;
+    try { await api(`/archive/${b.dataset.arcDel}`, { method: "DELETE" }); } catch (e) { toast(e.message); b.disabled = false; return; }
+    await forgetArchive();
+    toast("Deleted from the archive");
+    if (here()) loadArchive();
+  }));
+}
+
+/* By year, then month, newest first (as the server sends them). */
+function arcListHtml(rows) {
+  const years = [];
+  for (const r of rows) {
+    let g = years[years.length - 1];
+    if (!g || g.year !== r.year) years.push((g = { year: r.year, months: [], taken: false }));
+    if (!r.cancelled) g.taken = true;
+    const key = r.local_date.slice(0, 7);
+    let mg = g.months[g.months.length - 1];
+    if (!mg || mg.key !== key) g.months.push((mg = { key, rows: [] }));
+    mg.rows.push(r);
+  }
+  return years.map((g) => `<section class="arc-y"><div class="arc-year"><h2>${Number(g.year)}</h2>
+      ${g.taken ? `<a class="btn tonal" href="#/wrapped/${Number(g.year)}">Your ${Number(g.year)} in travel</a>` : ""}</div>
+    ${g.months.map((mg) => `<h3 class="arc-month">${esc(dayDate(`${mg.key}-15`, { month: "long" }))}</h3>
+      <div class="arc-list">${mg.rows.map(arcRow).join("")}</div>`).join("")}</section>`).join("");
+}
+
+/* On time as the rest of the app counts it: by arrival (or departure when that's all there is), within 15 min for
+   a flight and 5 for a train. */
+function arcPill(r) {
+  if (r.cancelled) return `<span class="pill bad"><i></i>Cancelled</span>`;
+  if (r.diverted) return `<span class="pill warn"><i></i>Diverted</span>`;
+  const d = r.arr_delay != null ? r.arr_delay : r.dep_delay;
+  if (d == null) return "";
+  const m = Math.round(d), limit = r.kind === "flight" ? 15 : 5;
+  return `<span class="pill ${m <= limit ? "good" : m >= 30 ? "bad" : "warn"}"><i></i>${m <= 0 ? "On time" : `+${m} min<span class="vh"> late</span>`}</span>`;
+}
+
+const arcEnd = (r, side) => (r.kind === "flight" ? r[`${side}_code`] || r[`${side}_name`] : r[`${side}_name`] || r[`${side}_code`]) || "?";
+
+function arcRow(r) {
+  const flight = r.kind === "flight";
+  const sub = [flight ? r.code : r.code ? `Train ${r.code}` : "", r.operator, r.aircraft_type].filter(Boolean).join(" · ");
+  return `<details class="arc${r.cancelled ? " cancelled" : ""}"><summary>
+      <span class="arc-day"><b>${esc(dayDate(r.local_date, { day: "numeric" }))}</b><small>${esc(dayDate(r.local_date, { weekday: "short" }))}</small></span>
+      <span class="arc-what"><span class="arc-route${flight ? "" : " long"}">${ic((KIND[r.kind] || KIND.flight).icon, "sm")}<span>${esc(arcEnd(r, "dep"))} → ${esc(arcEnd(r, "arr"))}</span></span>
+        ${sub ? `<span class="arc-sub">${esc(sub)}</span>` : ""}</span>
+      ${arcPill(r)}</summary>
+    <div class="arc-more">${arcDetails(r)}</div></details>`;
+}
+
+/* What happened: the timetable against the real times (each on its own clock), and everything else it kept. */
+function arcDetails(r) {
+  const flight = r.kind === "flight", x = r.extra || {};
+  const place = (s) => (flight ? shortName(r[`${s}_name`]) || r[`${s}_city`] : r[`${s}_name`]) || r[`${s}_code`] || "?";
+  const time = (s) => {
+    const sched = r[`sched_${s}`], act = r[`act_${s}`], tz = r[`${s}_tz`] || homeTz(), d = r[`${s}_delay`];
+    const at = act || sched;
+    if (!at) return "";
+    const bits = [act ? (sched ? `planned ${fTime(sched, tz)}` : "") : "timetable", d != null ? delayTxt(d) : "", tzAbbr(at, tz)];
+    return `<div><span>${s === "dep" ? "Departure" : "Arrival"}</span><b>${fTime(at, tz)}</b><small>${esc(bits.filter(Boolean).join(" · "))}</small></div>`;
+  };
+  const times = time("dep") + time("arr");
+  const facts = [];
+  if (r.code) facts.push([flight ? "Flight" : "Train", r.code]);
+  if (r.operator) facts.push(["Operator", r.operator]);
+  if (r.aircraft_type || r.registration) facts.push(["Plane", [r.aircraft_type, r.registration].filter(Boolean).join(" · ")]);
+  if (x.terminal) facts.push(["Terminal", x.terminal]);
+  if (r.gate) facts.push(["Gate", r.gate]);
+  if (x.platform) facts.push(["Platform", x.platform]);
+  if (x.baggage) facts.push(["Baggage belt", x.baggage]);
+  if (r.seat) facts.push(["Seat", r.seat]);
+  if (r.booking_ref) facts.push(["Booking ref", r.booking_ref]);
+  if (r.distance_km != null) facts.push([flight ? "Distance" : "As the crow flies", `${fNum(r.distance_km)} km`]);
+  if (r.minutes) facts.push([r.act_dep && r.act_arr ? "Time taken" : "Timetable time", dur(r.minutes)]);
+  return `<p class="arc-when">${esc(dayDate(r.local_date, { weekday: "long", day: "numeric", month: "long", year: "numeric" }))}: ${esc(place("dep"))} to ${esc(place("arr"))}</p>
+    ${times ? `<div class="arc-times">${times}</div>` : ""}
+    ${facts.length ? `<dl class="facts">${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>` : ""}
+    ${x.notes ? `<p class="arc-notes">${esc(x.notes)}</p>` : ""}
+    ${r.source === "manual" ? `<p class="note">Added by hand.</p>` : ""}
+    <div class="actions">${r.trip_id != null ? `<a class="btn tonal" href="#/trip/${Number(r.trip_id)}">${ic("open", "sm")} Open trip</a>` : ""}
+      <button type="button" class="btn danger" data-arc-del="${Number(r.id)}">${ic("delete", "sm")} Delete</button></div>`;
+}
+
+function addPastHtml() {
+  return `<div class="panel"><p class="note" style="margin:0">The date and where from and to are enough. Times are local, at each airport.</p>
+    <div class="row"><label class="f">Date<input class="in" type="date" id="a-date" max="${todayIso()}"></label>
+      <label class="f">Flight number<input class="in" id="a-num" placeholder="AZ201" maxlength="12" autocapitalize="characters" autocomplete="off"></label></div>
+    <div class="row"><label class="f">From<div class="typeahead"><input class="in" id="a-dep" placeholder="LCY" autocomplete="off"></div></label>
+      <label class="f">To<div class="typeahead"><input class="in" id="a-arr" placeholder="LIN" autocomplete="off"></div></label></div>
+    <div class="row"><label class="f">Departed<input class="in" type="time" id="a-dt"></label>
+      <label class="f">Arrived<input class="in" type="time" id="a-at"></label></div>
+    <div class="row"><label class="f">Seat<input class="in" id="a-seat" maxlength="20" autocapitalize="characters" autocomplete="off"></label><span></span></div>
+    <label class="f">Notes<textarea class="in" id="a-notes" maxlength="2000"></textarea></label>
+    <div class="actions"><button type="button" class="btn" id="a-save">${ic("add")} Add to the archive</button></div></div>`;
+}
+
+function bindAddPast() {
+  const pick = (el) => (a) => { el.value = `${a.iata || a.icao} · ${a.city}`; el.dataset.code = a.iata || a.icao; };
+  typeahead($("#a-dep"), airportFetch, airportRender, pick($("#a-dep")));
+  typeahead($("#a-arr"), airportFetch, airportRender, pick($("#a-arr")));
+  const code = (el) => el.dataset.code || el.value.trim().toUpperCase();
+  $("#a-save").addEventListener("click", (e) => busy(e.currentTarget, "Adding…", async () => {
+    const body = { date: $("#a-date").value, dep: code($("#a-dep")), arr: code($("#a-arr")), number: $("#a-num").value.trim() || null,
+      dep_time: $("#a-dt").value || null, arr_time: $("#a-at").value || null, seat: $("#a-seat").value.trim() || null,
+      notes: $("#a-notes").value.trim() || null };
+    if (!body.date) throw new Error("Pick the date.");
+    if (!body.dep || !body.arr) throw new Error("Add where you flew from and to.");
+    if (![body.dep, body.arr].every((c) => /^[A-Z0-9]{3,4}$/.test(c))) throw new Error("Pick each airport from the suggestions, or type its code (LCY or EGLC).");
+    const here = stillHere();
+    const row = await api("/archive", { method: "POST", body });
+    await forgetArchive();
+    toast(`Added: ${row.dep_code} → ${row.arr_code}, ${longDate(row.local_date)}`);
+    if (!here()) return;
+    for (const id of ["#a-num", "#a-dep", "#a-arr", "#a-dt", "#a-at", "#a-seat", "#a-notes"]) { $(id).value = ""; $(id).dataset.code = ""; }
+    if (state.arcYear && state.arcYear !== row.year) state.arcYear = row.year;  // show where it went
+    loadArchive();
+  }));
+}
+
+/* ---------------------------------------------------------------- your year in travel: full-screen stories
+   Tap the right third (or swipe left, or the right arrow key) for the next one, the left third to go back; Escape
+   closes. Every slide is the archive's own numbers: a slide with nothing to say is left out. */
+let wrUrl = null;  // the picture offered for download, freed when the page goes
+let regions = null;
+const flag = (cc) => (/^[A-Z]{2}$/.test(cc || "") ? String.fromCodePoint(...[...cc].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65)) : "");
+function countryName(cc) {
+  try { regions = regions || new Intl.DisplayNames(["en"], { type: "region" }); return regions.of(cc) || cc; } catch (e) { return cc; }
+}
+
+/* The headline numbers, for the last slide and the picture. */
+function wrappedStats(w) {
+  const out = [[fNum(w.trips), w.trips === 1 ? "trip" : "trips"]];
+  if (w.km_flown != null) out.push([fNum(w.km_flown), "km flown"]);
+  else if (w.km_rail != null) out.push([fNum(w.km_rail), "km by train"]);
+  if (w.hours_air != null) out.push([fNum(w.hours_air, 1), w.hours_air === 1 ? "hour in the air" : "hours in the air"]);
+  if ((w.countries || []).length) out.push([fNum(w.countries.length), w.countries.length === 1 ? "country" : "countries"]);
+  if ((w.airports || []).length) out.push([fNum(w.airports.length), w.airports.length === 1 ? "airport" : "airports"]);
+  if (w.punctuality) out.push([`${Math.round(w.punctuality.on_time_pct)}%`, "on time"]);
+  return out;
+}
+
+function wrappedSlides(w) {
+  const S = [];
+  const add = (label, html, after) => S.push({ label, html, after });
+  const kick = (t) => `<p class="wr-k">${esc(t)}</p>`;
+  const big = (v, small) => `<p class="wr-big">${esc(v)}${small ? `<small>${esc(small)}</small>` : ""}</p>`;
+  const head = (t) => `<h2 class="wr-h">${esc(t)}</h2>`;
+  const line = (t) => `<p class="wr-p">${esc(t)}</p>`;
+  const rows = (list) => `<dl class="wr-dl">${list.map(([k, v, s]) => `<div><dt>${esc(k)}</dt><dd><b>${esc(v)}</b>${s ? `<span>${esc(s)}</span>` : ""}</dd></div>`).join("")}</dl>`;
+  const trip = (r) => [r.code, r.route].filter(Boolean).join(" ");
+
+  const kinds = [w.flights ? plural(w.flights, "flight") : "", w.trains ? plural(w.trains, "train") : ""].filter(Boolean);
+  add("Your year", kick("Puntuale") + big(String(w.year)) + head("Your year in travel")
+    + line(kinds.length > 1 ? `${plural(w.trips, "trip")}: ${kinds.join(" and ")}.` : `${kinds[0] || plural(w.trips, "trip")}.`)
+    + (w.first ? line(w.last ? `First ${w.first.route} on ${shortDate(w.first.date)}, last ${w.last.route} on ${shortDate(w.last.date)}.`
+      : `${w.first.route} on ${shortDate(w.first.date)}.`) : "")
+    + (w.cancelled ? line(w.cancelled === 1 ? "And one that was cancelled." : `And ${fNum(w.cancelled)} that were cancelled.`) : "")
+    + `<p class="wr-hint">Tap the right side or swipe for more</p>`);
+
+  if (w.km_flown != null) {
+    const laps = fNum(w.earth_laps, 1), round = w.km_flown / 400.75;  // per cent of the way round the Earth
+    const earth = w.earth_laps >= 1 ? (laps === "1" ? "once round the Earth" : `${laps} times round the Earth`)
+      : `${fNum(round, round < 10 ? 1 : 0)}% of the way round the Earth`;
+    add("Distance", kick("Distance") + big(fNum(w.km_flown), " km") + head("flown")
+      + line(`That's ${earth}${w.moon_pct >= 0.1 ? `, and ${fNum(w.moon_pct, 1)}% of the way to the Moon` : ""}.`)
+      + (w.km_rail ? line(`Plus ${fNum(w.km_rail)} km by train, as the crow flies.`) : ""));
+  } else if (w.km_rail != null) {
+    add("Distance", kick("Distance") + big(fNum(w.km_rail), " km") + head("by train") + line("As the crow flies, from where you got on to where you got off."));
+  }
+
+  if (w.hours_air != null) {
+    const h = Math.round(w.hours_air), days = Math.floor(h / 24);
+    add("Time in the air", kick("Time in the air") + big(fNum(w.hours_air, 1)) + head(w.hours_air === 1 ? "hour in the air" : "hours in the air")
+      + line(days ? `That's ${plural(days, "day")}${h % 24 ? ` and ${plural(h % 24, "hour")}` : ""}, gate to gate.` : `Gate to gate, over ${plural(w.flights, "flight")}.`));
+  }
+
+  const ap = w.airports || [], cs = w.countries || [];
+  if (ap.length || cs.length) {
+    const MAX = 12;
+    const named = (c) => `<span class="flag" aria-hidden="true">${flag(c)}</span> ${esc(countryName(c))}`;
+    const list = `<ul class="wr-flags">${cs.slice(0, MAX).map((c) => `<li>${named(c)}</li>`).join("")}${cs.length > MAX ? `<li>and ${cs.length - MAX} more</li>` : ""}</ul>`;
+    const fresh = w.new_countries && w.new_countries.length ? `<p class="wr-p">New this year: ${w.new_countries.map(named).join(", ")}.</p>` : "";
+    add("Places", kick("Places") + (ap.length
+      ? big(fNum(ap.length)) + head(ap.length === 1 ? "airport" : "airports")
+        + `<p class="wr-codes">${esc(ap.slice(0, 10).map((a) => a.code).join(" · "))}${ap.length > 10 ? " …" : ""}</p>`
+        + (cs.length ? `<h3 class="wr-h3">${esc(plural(cs.length, "country", "countries"))}</h3>${list}` : "")
+      : big(fNum(cs.length)) + head(cs.length === 1 ? "country" : "countries") + list) + fresh);
+  }
+
+  const L = w.map ? pastLayers(w.map) : null;
+  if (L && L.routes.length && typeof PMap !== "undefined") {
+    add("Your map", kick("Where you went") + `<div class="wr-map"><div class="pmap-box" role="group" aria-label="Map of the year's trips"></div></div>`
+      + line(`${plural(L.routes.length, "route")} between ${plural(L.airports.length, "place")}. Tap a line for when.`),
+    (el) => { const map = PMap.create($(".pmap-box", el), { expand: false }); map.set(L, true); return () => map.destroy(); });
+  }
+
+  const favs = [];
+  if (w.top_route) favs.push(["Top route", w.top_route.route, plural(w.top_route.count, "time")]);
+  if (w.top_airport && w.top_airport.visits >= 2) {
+    favs.push(["Top airport", w.top_airport.code, [shortName(w.top_airport.name), plural(w.top_airport.visits, "visit")].filter(Boolean).join(", ")]);
+  }
+  if (w.top_airline) favs.push(["Top airline", w.top_airline.name, plural(w.top_airline.count, "flight")]);
+  const plane = (w.aircraft || [])[0];
+  if (plane && plane.count >= 2) favs.push(["The plane you flew most", plane.type, plural(plane.count, "flight")]);
+  if (favs.length) add("Favourites", kick("Favourites") + rows(favs));
+
+  const pu = w.punctuality;
+  if (pu) {
+    const md = pu.most_delayed;
+    add("Punctuality", kick("Punctuality") + big(String(Math.round(pu.on_time_pct)), "%") + head("on time")
+      + line(`Of ${plural(pu.n_with_data, "trip")} with times: a flight counts within 15 min${w.trains ? ", a train within 5" : ""}.`)
+      + (pu.total_delay_min ? line(`You got in ${plural(pu.total_delay_min, "minute")} late in all${pu.total_delay_min >= 120 ? `, about ${fNum(pu.total_delay_min / 60, 1)} hours` : ""}.`) : "")
+      + (md ? line(`Most delayed: ${trip(md)} on ${shortDate(md.date)}, ${md.delay_min} min late.`) : ""));
+  }
+
+  const rec = [];
+  if (w.longest) rec.push(["Longest flight", w.longest.route, `${fNum(w.longest.km)} km, ${shortDate(w.longest.date)}`]);
+  if (w.shortest) rec.push(["Shortest flight", w.shortest.route, `${fNum(w.shortest.km)} km, ${shortDate(w.shortest.date)}`]);
+  if (w.earliest) rec.push(["Earliest start", w.earliest.time, `${w.earliest.route}, ${shortDate(w.earliest.date)}`]);
+  if (w.latest) rec.push(["Latest start", w.latest.time, `${w.latest.route}, ${shortDate(w.latest.date)}`]);
+  if (w.busiest_month && w.busiest_month.count >= 2) rec.push(["Busiest month", w.busiest_month.name, plural(w.busiest_month.count, "trip")]);
+  if (rec.length) add("Records", kick("Records") + rows(rec));
+
+  if (w.persona) add("Your travel type", kick("Your travel type") + `<p class="wr-persona">${esc(w.persona.name)}</p>` + line(w.persona.why));
+
+  add("Summary", kick(`${w.year} in travel`)
+    + `<div class="wr-sum">${wrappedStats(w).map(([v, l]) => `<div><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join("")}</div>`
+    + (w.persona ? `<p class="wr-p"><b>${esc(w.persona.name)}.</b> ${esc(w.persona.why)}</p>` : "")
+    + `<div class="wr-actions"><button type="button" class="btn" id="wr-share">Share</button><a class="btn tonal" href="#/archive">Archive</a></div>
+      <div id="wr-dl"></div>`,
+  (el) => {
+    // made as the slide opens, so the share sheet still counts as the tap's answer when it's asked for
+    let pic = wrappedPicture(w).catch(() => null);
+    $("#wr-share", el).addEventListener("click", (e) => busy(e.currentTarget, "Making the picture…", async () => {
+      const blob = (await pic) || (await wrappedPicture(w));
+      pic = Promise.resolve(blob);
+      await shareWrapped(w, blob);
+    }));
+  });
+  return S;
+}
+
+async function viewWrapped(year) {
+  document.title = `Your ${year} in travel | Puntuale`;
+  document.body.classList.add("wr-open");
+  app.innerHTML = `<div class="wr" data-tone="0" role="dialog" aria-modal="true" aria-label="Your ${year} in travel">
+    <div class="wr-top"><div class="wr-prog" aria-hidden="true"></div><button type="button" class="wr-x" aria-label="Close">✕</button></div>
+    <button type="button" class="wr-nav prev" aria-label="Back" hidden></button><button type="button" class="wr-nav next" aria-label="Next" hidden></button>
+    <div class="wr-stage" aria-live="polite"><p class="wr-k">${year}</p><div class="sk wr-sk"></div></div></div>`;
+  const wr = $(".wr"), stage = $(".wr-stage"), prog = $(".wr-prog");
+  let slides = [], at = 0, undo = null, swipedAt = 0, sx = null, sy = 0;
+  const close = () => { if (state.prevHash === "#/archive") history.back(); else location.replace("#/archive"); };
+  const show = (i) => {
+    if (undo) { undo(); undo = null; }
+    at = i;
+    const s = slides[i];
+    wr.dataset.tone = String(i % 3);
+    prog.innerHTML = slides.map((_, j) => `<i class="${j < i ? "done" : j === i ? "on" : ""}"></i>`).join("");
+    stage.innerHTML = `<section class="wr-slide" aria-roledescription="slide" aria-label="${esc(s.label)}"><span class="vh">${i + 1} of ${slides.length}. </span>${s.html}</section>`;
+    if (s.after) undo = s.after(stage) || null;
+  };
+  const go = (d) => { const i = Math.max(0, Math.min(slides.length - 1, at + d)); if (slides.length && i !== at) show(i); };
+  const onKey = (e) => {
+    if (e.key === "Escape") { e.preventDefault(); close(); }
+    else if (e.key === "ArrowRight" || e.key === "PageDown") { e.preventDefault(); go(1); }
+    else if (e.key === "ArrowLeft" || e.key === "PageUp") { e.preventDefault(); go(-1); }
+  };
+  document.addEventListener("keydown", onKey);
+  state.cleanup.push(() => {
+    document.removeEventListener("keydown", onKey);
+    document.body.classList.remove("wr-open");
+    if (undo) { undo(); undo = null; }
+    if (wrUrl) { URL.revokeObjectURL(wrUrl); wrUrl = null; }
+  });
+  $(".wr-x").addEventListener("click", close);
+  // a swipe ends with a click on whichever third it ended in: that one doesn't count
+  $(".wr-nav.prev").addEventListener("click", () => { if (Date.now() - swipedAt > 400) go(-1); });
+  $(".wr-nav.next").addEventListener("click", () => { if (Date.now() - swipedAt > 400) go(1); });
+  wr.addEventListener("pointerdown", (e) => { sx = e.target.closest(".pmap") ? null : e.clientX; sy = e.clientY; });  // the map pans instead
+  wr.addEventListener("pointerup", (e) => {
+    if (sx == null) return;
+    const dx = e.clientX - sx, dy = e.clientY - sy;
+    sx = null;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) { swipedAt = Date.now(); go(dx < 0 ? 1 : -1); }
+  });
+  wr.addEventListener("pointercancel", () => { sx = null; });
+  $(".wr-x").focus({ preventScroll: true });
+
+  const here = stillHere();
+  let w;
+  try { w = await api(`/wrapped/${year}`); } catch (e) {
+    if (here()) stage.innerHTML = `<p class="wr-k">${year}</p><h1 class="wr-h">Couldn't load</h1><p class="wr-p">${esc(e.message)}</p>
+      <div class="wr-actions"><a class="btn" href="#/archive">Open the archive</a></div>`;
+    return;
+  }
+  if (!here()) return;
+  if (!w.ready) {
+    stage.innerHTML = `<p class="wr-k">${year}</p><h1 class="wr-h">No trips in ${year}${year >= +todayIso().slice(0, 4) ? " yet" : ""}</h1>
+      <p class="wr-p">Trips come into the archive two hours after they get in. Flights from before Puntuale can be added there by hand.</p>
+      <div class="wr-actions"><a class="btn" href="#/archive">Open the archive</a></div>`;
+    return;
+  }
+  slides = wrappedSlides(w);
+  $$(".wr-nav").forEach((b) => { b.hidden = false; });
+  show(0);
+  $(".wr-nav.next").focus({ preventScroll: true });
+}
+
+/* The last slide as a picture to share: 1080 × 1350, the app's own type on the poster colours. */
+async function wrappedPicture(w) {
+  const W = 1080, H = 1350, M = 88;
+  const UI = '"Barlow", system-ui, sans-serif', BIG = '"Barlow Condensed", "Arial Narrow", sans-serif';
+  if (document.fonts && document.fonts.load) {
+    try { await Promise.all([`700 100px ${BIG}`, `600 40px ${UI}`, `500 40px ${UI}`].map((f) => document.fonts.load(f))); }
+    catch (e) { /* drawn in the fallback fonts */ }
+  }
+  const cv = document.createElement("canvas");
+  cv.width = W; cv.height = H;
+  const c = cv.getContext("2d");
+  const bg = c.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, "#1d2a44"); bg.addColorStop(1, "#0f141c");
+  c.fillStyle = bg; c.fillRect(0, 0, W, H);
+  const icon = $(`#i-${w.flights ? "plane" : "train"} path`);  // the posters' big faint plane
+  if (icon) {
+    c.save(); c.translate(W - 500, 70); c.scale(24, 24);
+    c.fillStyle = "rgba(255, 255, 255, .05)"; c.fill(new Path2D(icon.getAttribute("d")));
+    c.restore();
+  }
+  c.textBaseline = "alphabetic";
+  c.fillStyle = "#ffcc00"; c.font = `600 34px ${UI}`;
+  c.fillText("PUNTUALE", M, 132);
+  c.fillStyle = "#ffffff"; c.font = `700 200px ${BIG}`;
+  c.fillText(String(w.year), M - 6, 320);
+  c.font = `600 60px ${UI}`;
+  c.fillText("My year in travel", M, 400);
+  const stats = wrappedStats(w).slice(0, 6), colW = (W - 2 * M) / 2;
+  stats.forEach(([v, l], i) => {
+    const x = M + (i % 2) * colW, y = 560 + Math.floor(i / 2) * 185;
+    c.fillStyle = "#ffffff"; c.font = `700 116px ${BIG}`; c.fillText(v, x, y, colW - 30);
+    c.fillStyle = "rgba(255, 255, 255, .72)"; c.font = `500 36px ${UI}`; c.fillText(l, x, y + 50, colW - 30);
+  });
+  let y = 560 + (Math.ceil(stats.length / 2) - 1) * 185 + 150;
+  if (w.persona) {
+    c.fillStyle = "#ffcc00"; c.font = `700 64px ${BIG}`; c.fillText(w.persona.name, M, y, W - 2 * M);
+    c.fillStyle = "rgba(255, 255, 255, .85)"; c.font = `500 34px ${UI}`;
+    y = wrapText(c, w.persona.why, M, y + 52, W - 2 * M, 44, 2);
+  }
+  const flags = (w.countries || []).map(flag).filter(Boolean);
+  if (flags.length) {
+    c.fillStyle = "#ffffff"; c.font = `52px "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+    c.fillText(flags.slice(0, 14).join(" "), M, Math.max(y + 96, H - 90), W - 2 * M);
+  }
+  return new Promise((ok, fail) => cv.toBlob((b) => (b ? ok(b) : fail(new Error("The picture couldn't be made."))), "image/png"));
+}
+
+/* Lines of text on a canvas, at most maxLines (the last one cut short); returns the last line's baseline. */
+function wrapText(c, text, x, y, maxW, lineH, maxLines) {
+  const lines = [];
+  let cur = "";
+  for (const word of String(text).split(/\s+/).filter(Boolean)) {
+    const next = cur ? `${cur} ${word}` : word;
+    if (cur && c.measureText(next).width > maxW) { lines.push(cur); cur = word; } else cur = next;
+  }
+  if (cur) lines.push(cur);
+  const shown = lines.slice(0, maxLines);
+  if (lines.length > maxLines) shown[maxLines - 1] += "…";
+  shown.forEach((l, i) => c.fillText(l, x, y + i * lineH, maxW));
+  return y + (shown.length - 1) * lineH;
+}
+
+/* The phone's share sheet with the picture; where there isn't one (or it can't take files), a download link. */
+async function shareWrapped(w, blob) {
+  const name = `puntuale-${w.year}.png`;
+  let file = null;
+  try { file = new File([blob], name, { type: "image/png" }); } catch (e) { file = null; }
+  if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: `My ${w.year} in travel` }); return; }
+    catch (e) { if (e.name === "AbortError") return; }  // the share sheet closed without sharing: nothing to do
+  }
+  const box = $("#wr-dl");
+  if (!box) return;
+  if (wrUrl) URL.revokeObjectURL(wrUrl);
+  wrUrl = URL.createObjectURL(blob);
+  box.innerHTML = `<a class="btn tonal" href="${esc(wrUrl)}" download="${esc(name)}">Download the picture</a>`;
+  $("a", box).focus();
+}
+
 /* ---------------------------------------------------------------- settings */
 const CENTRES = [
   { name: "Charing Cross", lat: 51.5080, lon: -0.1247 }, { name: "Bank", lat: 51.5133, lon: -0.0890 },
@@ -1585,8 +2105,12 @@ function route() {
   window.scrollTo(0, 0);
   document.title = "Puntuale";
   const h = location.hash || "#/";
+  state.prevHash = state.hash; state.hash = h;  // the year in travel closes back to the archive it was opened from
   const m = h.match(/^#\/trip\/(\d+)/);
   if (m) return viewTrip(+m[1]);
+  const w = h.match(/^#\/wrapped\/(\d{4})$/);
+  if (w) return viewWrapped(+w[1]);
+  if (h.startsWith("#/archive")) return viewArchive();
   if (h.startsWith("#/add")) return viewAdd();
   if (h.startsWith("#/settings")) return viewSettings();
   return viewTrips();
