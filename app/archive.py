@@ -12,6 +12,7 @@ from .util import haversine_km, iso, local_span, local_to_utc, minutes_between, 
 log = logging.getLogger("puntuale.archive")
 SETTLE = timedelta(hours=2)  # after it gets in, before it is archived: the last live poll has landed by then
 REFRESH_FOR = timedelta(hours=48)  # live data that comes in late (a delay, the plane) still reaches the row
+BOARD_FROM = timedelta(minutes=10)  # a departure board read this close to the train leaving says how late it went
 COLUMNS = (
     "trip_id", "kind", "code", "airline_icao", "operator",
     "dep_code", "dep_name", "dep_city", "dep_country", "dep_lat", "dep_lon", "dep_tz",
@@ -64,6 +65,19 @@ def _number(v) -> float | None:
         return None
 
 
+def _board_delays(lv: dict, sched_dep) -> tuple | None:
+    """A British train's delays as the departure board last had them. The board never gives actual times, and the
+    history only has the run when someone looked at its stats soon after, so without this most trains would be
+    archived with no delay at all. Only a reading from around departure counts: one from earlier was a guess."""
+    if not lv.get("found") or lv.get("cancelled") or not sched_dep:
+        return None
+    seen = parse_dt(lv.get("fetched_at"))
+    if not seen or seen < sched_dep - BOARD_FROM:
+        return None
+    dep, arr = _number(lv.get("dep_delay_now")), _number(lv.get("arr_delay_now"))
+    return (dep, arr) if dep is not None or arr is not None else None
+
+
 def snapshot(trip: dict, lv: dict | None) -> dict:
     """An archive row from the trip and the last live status it had."""
     lv = lv or {}
@@ -85,13 +99,18 @@ def snapshot(trip: dict, lv: dict | None) -> dict:
         dep_delay = _number(obs.get("dep_delay"))
     if arr_delay is None:
         arr_delay = _number(obs.get("arr_delay"))
+    board = None
+    if kind == "uk_rail" and dep_delay is None and arr_delay is None:
+        board = _board_delays(lv, sched_dep)
+        if board:
+            dep_delay, arr_delay = board
     dep_act = dep_act or parse_dt(obs.get("act_dep"))
     arr_act = arr_act or parse_dt(obs.get("act_arr"))
     told = lv if lv.get("found") else obs
     inbound = lv.get("inbound") or {}
     extra = {"terminal": lv.get("terminal"), "terminal_arr": lv.get("terminal_arr"), "gate_arr": lv.get("gate_arr"),
              "baggage": lv.get("baggage"), "inbound": inbound.get("ident"), "platform": lv.get("platform"),
-             "arr_platform": lv.get("arr_platform")}
+             "arr_platform": lv.get("arr_platform"), "delay_from": "board" if board else None}
     row = {
         "trip_id": trip.get("id"), "kind": kind, "code": trip.get("code"), "airline_icao": trip.get("airline_icao"),
         "operator": trip.get("operator") or lv.get("operator"),
@@ -124,29 +143,34 @@ def insert(row: dict) -> int:
 
 
 def _hidden(trip: dict) -> bool:
-    try:
-        return bool((json.loads(trip.get("options") or "{}") or {}).get("archive_hidden"))
-    except (json.JSONDecodeError, TypeError, AttributeError):
-        return False
+    """Its archive entry was deleted: it stays out. Options as stored (JSON text) or as read (a dict)."""
+    opts = trip.get("options")
+    if isinstance(opts, str) or opts is None:
+        try:
+            opts = json.loads(opts or "{}")
+        except json.JSONDecodeError:
+            return False
+    return isinstance(opts, dict) and bool(opts.get("archive_hidden"))
 
 
 def archive_finished(now=None) -> int:
     """Archive every trip that got in over SETTLE ago, and refresh the ones archived in the last REFRESH_FOR.
     Returns how many rows were added or refreshed."""
     now = now or now_utc()
-    trips = db.rows("SELECT t.*, l.payload AS live_payload FROM trips t LEFT JOIN live l ON l.trip_id=t.id")
+    trips = db.rows("SELECT t.*, l.payload AS live_payload, l.fetched_at AS live_fetched_at "
+                    "FROM trips t LEFT JOIN live l ON l.trip_id=t.id")
     done = {r["trip_id"]: r for r in db.rows("SELECT id, trip_id, source, created_at FROM archive WHERE trip_id IS NOT NULL")}
     changed = 0
     for trip in trips:
-        raw = trip.pop("live_payload", None)
+        raw, fetched_at = trip.pop("live_payload", None), trip.pop("live_fetched_at", None)
         had = done.get(trip["id"])
         if had and (had["source"] != "trip" or (parse_dt(had["created_at"]) or now) < now - REFRESH_FOR):
             continue
         if (not had and _hidden(trip)) or not parse_dt(trip.get("sched_dep")):
             continue
         try:
-            lv = json.loads(raw) if raw else None
-        except json.JSONDecodeError:
+            lv = {**json.loads(raw), "fetched_at": fetched_at} if raw else None
+        except (json.JSONDecodeError, TypeError):
             lv = None
         if live.arrival(trip, lv) > now - SETTLE:  # not over yet, or moved to a later day since: left as it is
             continue
@@ -164,6 +188,31 @@ def archive_finished(now=None) -> int:
     return changed
 
 
+def keep_deleted(tid: int, now=None) -> None:
+    """A trip deleted once it has got in goes into the archive first. The hourly job waits SETTLE after the
+    arrival, so a trip deleted sooner (it shows as past an hour after landing) would otherwise never get there.
+    One added when it was already over and deleted again is most likely a slip (the wrong day): not kept."""
+    trip = db.get_trip(tid)
+    if not trip or _hidden(trip) or not parse_dt(trip.get("sched_dep")):
+        return
+    lv = live.get_cached(tid)
+    arrival, added = live.arrival(trip, lv), parse_dt(trip.get("created_at"))
+    if arrival > (now or now_utc()) or (added and added >= arrival):
+        return
+    try:
+        insert(snapshot(trip, lv))  # already archived: that row stays, and loses its link to the trip
+    except Exception:  # noqa: BLE001 - the trip is deleted either way
+        log.exception("trip %s could not be archived before it was deleted", tid)
+
+
+def retimed(tid: int) -> None:
+    """The trip now means another run (a new day or time): what was archived for the old one no longer stands.
+    A cancellation did happen, so it stays, no longer tied to the trip; anything else goes, and the new run is
+    archived once it is over."""
+    db.execute("UPDATE archive SET trip_id=NULL WHERE trip_id=? AND source='trip' AND cancelled=1", (tid,))
+    db.execute("DELETE FROM archive WHERE trip_id=? AND source='trip'", (tid,))
+
+
 # ---------------------------------------------------------------- rows typed in by hand
 
 def add_manual(body: dict) -> dict:
@@ -173,6 +222,8 @@ def add_manual(body: dict) -> dict:
         d = date.fromisoformat(day)
     except ValueError:
         raise ValueError("Give the date like 2025-06-14.") from None
+    if d.year < 1900:  # a typo for this century; the archive's years start there too
+        raise ValueError("Give a date from 1900 on, like 2025-06-14.")
     day = d.isoformat()  # 20250614 reads as a date too; stored the one way the archive sorts by
     da, aa = refdata.airport(body.get("dep")), refdata.airport(body.get("arr"))
     for typed, found in ((body.get("dep"), da), (body.get("arr"), aa)):
@@ -193,7 +244,7 @@ def add_manual(body: dict) -> dict:
             sched_dep, sched_arr = local_span(day, dep_time, arr_time, da["tz"], aa["tz"])
         else:
             sched_dep, sched_arr = None, local_to_utc(day, arr_time, aa["tz"]) if arr_time else None
-    except ValueError:
+    except (ValueError, OverflowError):
         raise ValueError("Give times like 07:45.") from None
     if sched_dep and sched_dep > now_utc():
         raise ValueError("That flight hasn't left yet: add it as a trip instead.")

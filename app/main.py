@@ -642,6 +642,7 @@ async def update_trip(tid: int, body: TripPatch):
         arr_time = body.arr_time or (parse_dt(trip["sched_arr"]).astimezone(tz(zone_a)).strftime("%H:%M")
                                      if trip.get("sched_arr") else None)
         sched_dep, sched_arr = local_span(day, dep_time, arr_time, zone_d, zone_a)
+        moved = day != trip["local_date"] or iso(sched_dep) != trip["sched_dep"]
         patch.update({"local_date": day, "sched_dep": iso(sched_dep)})
         if sched_arr:
             patch["sched_arr"] = iso(sched_arr)
@@ -649,6 +650,8 @@ async def update_trip(tid: int, body: TripPatch):
     if patch:
         db.save_trip(patch, tid)
     if retime:
+        if moved:  # another run now: the old one's archive entry would stand in for it
+            archive.retimed(tid)
         trip = await _after_save(tid)
     else:
         trip = db.get_trip(tid)
@@ -658,6 +661,7 @@ async def update_trip(tid: int, body: TripPatch):
 
 @app.delete("/api/trips/{tid}")
 def delete_trip(tid: int):
+    archive.keep_deleted(tid)  # what you took stays in the archive
     db.delete_trip(tid)
     return {"ok": True}
 

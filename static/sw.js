@@ -40,7 +40,12 @@ self.addEventListener("fetch", (e) => {
     const cacheable = /^\/api\/(trips(\/\d+(\/(stats|routes|photo|live|map))?)?|config|settings|kit|archive(\/map)?|wrapped\/\d{4})$/.test(url.pathname) && !url.search.includes("refresh");
     if (!cacheable) return;
     e.respondWith(fetch(e.request).then((resp) => {
-      if (resp.ok) { const copy = resp.clone(); caches.open(DATA).then((c) => c.put(e.request, copy)); }
+      if (resp.ok) {
+        const copy = resp.clone();
+        // Kit being down is answered 200 with an error: the bags last seen stay kept instead
+        const keep = url.pathname === "/api/kit" ? resp.clone().json().then((d) => !(d && d.error), () => false) : Promise.resolve(true);
+        keep.then((ok) => { if (ok) caches.open(DATA).then((c) => c.put(e.request, copy)); });
+      }
       return resp;
     }).catch(() => caches.match(e.request).then((hit) => hit || new Response(JSON.stringify({ detail: "Offline" }), { status: 503, headers: { "Content-Type": "application/json" } }))));
     return;

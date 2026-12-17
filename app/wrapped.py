@@ -43,6 +43,15 @@ def _of(k: int, n: int, start: bool = True) -> str:
     return s[0].upper() + s[1:] if start else s
 
 
+def _timed(k: int, timed: int, n: int, what: str) -> str:
+    """Said of the trips with a departure time only, when some have none (flights typed in with just the date)."""
+    if timed == n:
+        return f"{_of(k, n)} {what}."
+    if timed == 1:
+        return f"The one trip with a departure time {what}."
+    return f"Of the {timed} trips with a departure time, {'all' if k == timed else k} {what}."
+
+
 def _persona(taken: list[dict], deps: list[tuple[dict, datetime]], top_route: dict | None,
              countries: list[str]) -> dict | None:
     if not taken:
@@ -51,10 +60,12 @@ def _persona(taken: list[dict], deps: list[tuple[dict, datetime]], top_route: di
     early = sum(1 for _, t in deps if t.hour < 8)
     late = sum(1 for _, t in deps if t.hour >= 20)
     weekend = sum(1 for r in taken if _weekday(r) >= 4)  # Friday, Saturday, Sunday
-    if timed and early / timed >= 0.3:
-        return {"name": "Early bird", "why": f"{_of(early, timed)} left before 8 in the morning."}
-    if timed and late / timed >= 0.3:
-        return {"name": "Night owl", "why": f"{_of(late, timed)} left at 8 in the evening or later."}
+    # The clock only says something about the year when at least half its trips have a time.
+    clocked = timed and timed * 2 >= n
+    if clocked and early / timed >= 0.3:
+        return {"name": "Early bird", "why": _timed(early, timed, n, "left before 8 in the morning")}
+    if clocked and late / timed >= 0.3:
+        return {"name": "Night owl", "why": _timed(late, timed, n, "left at 8 in the evening or later")}
     if weekend / n >= 0.5:
         return {"name": "Weekender", "why": f"{_of(weekend, n)} started on a Friday, Saturday or Sunday."}
     if top_route and top_route["count"] / n >= 0.4:

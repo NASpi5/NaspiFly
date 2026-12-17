@@ -183,3 +183,35 @@ def test_kit_not_set_up(client, mock, monkeypatch):
     _due_now(tid, "night_before")
     assert asyncio.run(scheduler.send_due_reminders()) == 1
     assert _kit_calls(mock) == [] and "Passport" not in mock.ntfy[-1]["message"]
+
+
+def test_a_train_takes_no_kit_bags_until_some_are_chosen(client, mock):
+    dep = now_utc().replace(microsecond=0) + timedelta(hours=30)
+    tid = db.save_trip({"kind": "uk_rail", "dep_code": "LST", "arr_code": "SSD", "dep_name": "London Liverpool Street",
+                        "arr_name": "Southend Central", "dep_tz": "Europe/London", "arr_tz": "Europe/London",
+                        "sched_dep": iso(dep), "sched_arr": iso(dep + timedelta(minutes=47)),
+                        "local_date": dep.date().isoformat(),
+                        "checklist": [{"text": "Ticket / railcard", "done": False}], "options": {}})
+    pieces = asyncio.run(kit.pieces())
+    assert kit.bags_for(db.get_trip(tid), pieces) == [] and kit.unpacked_for(db.get_trip(tid), pieces) == []
+    _due_now(tid, "night_before")
+    assert asyncio.run(scheduler.send_due_reminders()) == 1
+    msg = mock.ntfy[-1]["message"]
+    assert "Pack: Ticket / railcard" in msg
+    assert "Passport" not in msg and "passport" not in msg.lower() and "Swimsuit" not in msg
+    # a bag chosen for it on its page: that bag is in the push
+    client.put(f"/api/trips/{tid}", json={"kit_bags": ["case1"]})
+    assert [p["id"] for p in kit.bags_for(db.get_trip(tid), pieces)] == ["case1"]
+    _due_now(tid, "night_before")
+    asyncio.run(scheduler.send_due_reminders())
+    assert "Pack: Ticket / railcard · Swimsuit" in mock.ntfy[-1]["message"]
+
+
+def test_ticked_on_the_trip_list_is_packed_whatever_kit_says(client, mock):
+    tid = _trip([{"text": "passport", "done": True}, {"text": "Boarding pass", "done": False}])
+    _due_now(tid, "night_before")
+    assert asyncio.run(scheduler.send_due_reminders()) == 1
+    msg = mock.ntfy[-1]["message"]
+    # Kit's backpack still has its Passport at none: the tick on the trip's list says it's packed
+    assert "Pack: Boarding pass · Swimsuit" in msg
+    assert "Passport" not in msg and "passport" not in msg.lower()

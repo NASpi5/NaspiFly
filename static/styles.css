@@ -666,10 +666,14 @@ body.wr-open .toast { z-index: 80; }
 .wr-nav.prev { left: 0; }
 .wr-nav.next { right: 0; }
 .wr-nav:focus-visible { outline: 2px solid rgba(255, 255, 255, .8); outline-offset: -8px; border-radius: 18px; }
-/* taps go through the words to the thirds below; buttons, links and the map take their own */
-.wr-stage { position: relative; z-index: 2; flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; width: 100%;
-  max-width: 640px; margin: 0 auto; padding: 12px 28px calc(32px + env(safe-area-inset-bottom)); pointer-events: none; }
-.wr-stage a, .wr-stage button, .wr-stage .pmap { pointer-events: auto; }
+/* A slide taller than the screen (a phone on its side, a year of many countries) scrolls; app.js works out which
+   third a tap on the words landed in. Centred while it fits: auto margins, unlike justify-content, give way to the
+   top of a slide that doesn't. */
+.wr-stage { position: relative; z-index: 2; flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100%;
+  max-width: 640px; margin: 0 auto; padding: 12px 28px calc(32px + env(safe-area-inset-bottom));
+  overflow-y: auto; overscroll-behavior: contain; }
+.wr-stage > :first-child { margin-top: auto; }
+.wr-stage > :last-child { margin-bottom: auto; }
 .wr-slide { animation: wr-in .35s ease both; }
 @keyframes wr-in { from { opacity: 0; transform: translateY(10px); } }
 .wr-k { margin: 0 0 8px; font: 600 14px/1.3 var(--ui); letter-spacing: .1em; text-transform: uppercase; color: var(--yellow); }

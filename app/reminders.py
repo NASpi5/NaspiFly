@@ -40,12 +40,16 @@ def click_url(trip_id: int) -> str | None:
 
 
 def _unpacked(trip: dict, extra: list[str] | None = None) -> list[str]:
-    """What's still to pack: the trip's own list, then what Kit's bags for the trip still miss, each thing once."""
-    out, seen = [], set()
-    for text in [c.get("text") for c in trip.get("checklist") or [] if not c.get("done")] + list(extra or []):
-        key = " ".join(str(text or "").split()).casefold()
-        if key and key not in seen:
-            seen.add(key)
+    """What's still to pack: the trip's own list, then what Kit's bags for the trip still miss, each thing once.
+    A thing ticked on the trip's list is packed, though Kit has one of the same name still to go in."""
+    def key(text):
+        return " ".join(str(text or "").split()).casefold()
+    checklist = trip.get("checklist") or []
+    out, seen = [], {key(c.get("text")) for c in checklist if c.get("done")}
+    for text in [c.get("text") for c in checklist if not c.get("done")] + list(extra or []):
+        k = key(text)
+        if k and k not in seen:
+            seen.add(k)
             out.append(str(text).strip())
     return out
 

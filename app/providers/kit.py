@@ -112,10 +112,11 @@ async def set_packed(item_id: str, packed: bool) -> dict:
 
 
 def bags_for(trip: dict, all_pieces: list[dict]) -> list[dict]:
-    """The bags this trip uses: the ones chosen on its page, or until then every bag with something in it."""
+    """The bags this trip uses: the ones chosen on its page. Until then a flight takes every bag with something in
+    it, and a train none: a day on the train to the coast doesn't want the suitcase (and its passport) in its pushes."""
     chosen = (trip.get("options") or {}).get("kit_bags")
     if not isinstance(chosen, list):
-        return [p for p in all_pieces if p["total"]]
+        return [p for p in all_pieces if p["total"]] if trip.get("kind") == "flight" else []
     return [p for p in all_pieces if p["id"] in chosen]
 
 

@@ -1102,7 +1102,7 @@ function runsChart(p) {
     <figcaption class="runs-cap"><span>${esc(shortDate(runs[0].date))}</span><span>Last ${runs.length} ${p.source === "aerodatabox" ? "flights" : "runs"}</span><span>${esc(shortDate(runs[runs.length - 1].date))}</span></figcaption></figure>`;
 }
 
-function panelBody(p, main) {
+function panelBody(p, main, why) {
   const unit = p.source === "aerodatabox" ? "flights" : "runs";
   let html = "";
   if (main) {
@@ -1124,8 +1124,8 @@ function panelBody(p, main) {
     html += `<div class="stack">${p.buckets.filter((b) => b.pct > 0).map((b) => `<span class="${tone[b.tone]}" style="width:${b.pct}%"></span>`).join("")}</div>
       <div class="legend">${p.buckets.filter((b) => b.count > 0).map((b) => `<span><i class="${tone[b.tone]}"></i>${esc(b.label)} ${Math.round(b.pct)}%</span>`).join("")}</div>`;
   }
-  if (main && p.why && p.why.length) {
-    html += `<div class="why hist"><p class="why-h">Why it's late</p><ul>${p.why.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>`;
+  if (main && why && why.length) {
+    html += `<div class="why hist"><p class="why-h">Why it's late</p><ul>${why.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>`;
   }
   if (p.percentiles && p.percentiles.length && !main) {
     const pick = p.percentiles.filter((x) => [50, 75, 90].includes(x.p));
@@ -1138,7 +1138,10 @@ function panelBody(p, main) {
 function renderPunct(st) {
   const el = $("#c-punct");
   const p = st.primary, v = st.verdict;
-  let html = p ? panelBody(p, true) : `<p class="muted" style="margin:0">No delay data yet.</p>`;
+  // The sentences come from the runs one by one, which the main panel may not have (HSP's 28-day totals, say):
+  // then from the first panel that does.
+  const why = p && p.why && p.why.length ? p.why : (st.panels.find((x) => x.why && x.why.length) || {}).why;
+  let html = p ? panelBody(p, true, why) : `<p class="muted" style="margin:0">No delay data yet.</p>`;
   const others = st.panels.filter((x) => x !== p && !(p && x.label === p.label && x.basis === p.basis));
   if (others.length) {
     html += `<details class="more"><summary>Other sources (${others.length})</summary>${others.map((o) => `<div class="panel-mini">
@@ -1298,7 +1301,8 @@ const kitSetUp = () => !!(state.config && state.config.providers && state.config
 
 function kitChosen(t, pieces) {
   const want = t.options && Array.isArray(t.options.kit_bags) ? t.options.kit_bags : null;
-  return want ? pieces.filter((p) => want.includes(p.id)) : pieces.filter((p) => p.total);  // until you choose: every bag with something in it
+  if (want) return pieces.filter((p) => want.includes(p.id));
+  return t.kind === "flight" ? pieces.filter((p) => p.total) : [];  // until you choose: a flight every bag with something in it, a train none
 }
 
 async function loadKit(t, quiet) {
@@ -1408,7 +1412,10 @@ async function kitTick(t, id) {
   renderChecklist(t, true);
   // Once the ticks have settled, read Kit again, so the copy kept for offline use has them.
   clearTimeout(t.kitSync);
-  if (!t.kitBusy) t.kitSync = setTimeout(() => { if (!t.kitBusy) loadKit(t, true); }, 1500);
+  if (!t.kitBusy) {
+    t.kitSync = setTimeout(() => { if (here() && !t.kitBusy) loadKit(t, true); }, 1500);
+    state.timers.push(t.kitSync);  // gone with the page (clearInterval clears a timeout too)
+  }
 }
 
 function renderDetails(t) {
@@ -1462,7 +1469,7 @@ const plural = (n, one, many = `${one}s`) => `${fNum(n)} ${n === 1 ? one : many}
 /* A day the archive keeps as YYYY-MM-DD: the date it was there, whatever the phone's time zone is now. */
 const dayDate = (d, opts) => fmt(`${d}T12:00:00Z`, "UTC", opts);
 const longDate = (d) => dayDate(d, { day: "numeric", month: "short", year: "numeric" });
-const arc = { map: null, ask: 0 };
+const arc = { map: null, ask: 0, shown: null };
 
 /* A /api/archive/map answer as map layers. Both directions of a route share one line (and its tap), wider the
    more you took it; places are bigger the more often you went. */
@@ -1506,7 +1513,18 @@ async function loadArchive(focusChip) {
   const y = state.arcYear, q = y ? `?year=${y}` : "";
   let list, m;
   try { [list, m] = await Promise.all([api(`/archive${q}`), api(`/archive/map${q}`)]); } catch (e) {
-    if (here() && mine === arc.ask && $("#arc-top")) { $("#arc-top").innerHTML = errorCard(e); $("#arc-list").innerHTML = ""; }
+    const top = $("#arc-top");
+    if (!here() || mine !== arc.ask || !top) return;
+    if ($(".arc-years", top)) {
+      // What's on screen stays, with its chip: offline, a year never opened online isn't kept.
+      state.arcYear = arc.shown;
+      $$("[data-year]", top).forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.year === String(arc.shown || ""))));
+      const offline = e.message === "Offline" || !navigator.onLine;
+      toast(offline && y !== arc.shown ? `${y || "Every year"} isn't kept for offline use.` : e.message);
+      return;
+    }
+    if (y) { state.arcYear = null; loadArchive(focusChip); return; }  // nothing on screen yet: every year, which may be kept
+    top.innerHTML = errorCard(e); $("#arc-list").innerHTML = "";
     return;
   }
   if (!here() || mine !== arc.ask) return;  // another page, or another year asked for since
@@ -1518,6 +1536,7 @@ function renderArchive(list, m, focusChip) {
   const top = $("#arc-top"), box = $("#arc-list");
   if (!top || !box) return;
   if (arc.map) { arc.map.destroy(); arc.map = null; }
+  arc.shown = state.arcYear;
   if (!list.years.length) {
     top.innerHTML = `<div class="empty">${ic("map")}<h2>Nothing here yet</h2><p>Trips come here two hours after they get in,
       with what really happened: the times, the delay, the plane. Flights from before Puntuale can be added by hand.</p></div>`;
@@ -1610,7 +1629,8 @@ function arcDetails(r) {
     const sched = r[`sched_${s}`], act = r[`act_${s}`], tz = r[`${s}_tz`] || homeTz(), d = r[`${s}_delay`];
     const at = act || sched;
     if (!at) return "";
-    const bits = [act ? (sched ? `planned ${fTime(sched, tz)}` : "") : "timetable", d != null ? delayTxt(d) : "", tzAbbr(at, tz)];
+    const board = !act && d != null && x.delay_from === "board";  // the departure board's last word, not a measured time
+    const bits = [act ? (sched ? `planned ${fTime(sched, tz)}` : "") : "timetable", d != null ? delayTxt(d) + (board ? " on the board" : "") : "", tzAbbr(at, tz)];
     return `<div><span>${s === "dep" ? "Departure" : "Arrival"}</span><b>${fTime(at, tz)}</b><small>${esc(bits.filter(Boolean).join(" · "))}</small></div>`;
   };
   const times = time("dep") + time("arr");
@@ -1637,7 +1657,7 @@ function arcDetails(r) {
 
 function addPastHtml() {
   return `<div class="panel"><p class="note" style="margin:0">The date and where from and to are enough. Times are local, at each airport.</p>
-    <div class="row"><label class="f">Date<input class="in" type="date" id="a-date" max="${todayIso()}"></label>
+    <div class="row"><label class="f">Date<input class="in" type="date" id="a-date" min="1900-01-01" max="${todayIso()}"></label>
       <label class="f">Flight number<input class="in" id="a-num" placeholder="AZ201" maxlength="12" autocapitalize="characters" autocomplete="off"></label></div>
     <div class="row"><label class="f">From<div class="typeahead"><input class="in" id="a-dep" placeholder="LCY" autocomplete="off"></div></label>
       <label class="f">To<div class="typeahead"><input class="in" id="a-arr" placeholder="LIN" autocomplete="off"></div></label></div>
@@ -1733,7 +1753,8 @@ function wrappedSlides(w) {
     const MAX = 12;
     const named = (c) => `<span class="flag" aria-hidden="true">${flag(c)}</span> ${esc(countryName(c))}`;
     const list = `<ul class="wr-flags">${cs.slice(0, MAX).map((c) => `<li>${named(c)}</li>`).join("")}${cs.length > MAX ? `<li>and ${cs.length - MAX} more</li>` : ""}</ul>`;
-    const fresh = w.new_countries && w.new_countries.length ? `<p class="wr-p">New this year: ${w.new_countries.map(named).join(", ")}.</p>` : "";
+    const nc = w.new_countries || [];
+    const fresh = nc.length ? `<p class="wr-p">New this year: ${nc.slice(0, MAX).map(named).join(", ")}${nc.length > MAX ? `, and ${nc.length - MAX} more` : ""}.</p>` : "";
     add("Places", kick("Places") + (ap.length
       ? big(fNum(ap.length)) + head(ap.length === 1 ? "airport" : "airports")
         + `<p class="wr-codes">${esc(ap.slice(0, 10).map((a) => a.code).join(" · "))}${ap.length > 10 ? " …" : ""}</p>`
@@ -1827,9 +1848,17 @@ async function viewWrapped(year) {
     if (wrUrl) { URL.revokeObjectURL(wrUrl); wrUrl = null; }
   });
   $(".wr-x").addEventListener("click", close);
-  // a swipe ends with a click on whichever third it ended in: that one doesn't count
-  $(".wr-nav.prev").addEventListener("click", () => { if (Date.now() - swipedAt > 400) go(-1); });
-  $(".wr-nav.next").addEventListener("click", () => { if (Date.now() - swipedAt > 400) go(1); });
+  // Every tap, by the third of the screen it landed in: the words take taps too, so a slide taller than the screen
+  // scrolls. The back and next buttons are there for the keyboard; other buttons, links and the map keep their own.
+  wr.addEventListener("click", (e) => {
+    const nav = e.target.closest(".wr-nav");
+    if (!nav && e.target.closest("a, button, input, .pmap, .wr-top")) return;
+    if (Date.now() - swipedAt <= 400) return;  // a swipe ends with a click where it ended: that one doesn't count
+    if (nav) { go(nav.classList.contains("next") ? 1 : -1); return; }
+    const box = wr.getBoundingClientRect(), x = (e.clientX - box.left) / box.width;
+    if (x >= 2 / 3) go(1);
+    else if (x < 1 / 3) go(-1);
+  });
   wr.addEventListener("pointerdown", (e) => { sx = e.target.closest(".pmap") ? null : e.clientX; sy = e.clientY; });  // the map pans instead
   wr.addEventListener("pointerup", (e) => {
     if (sx == null) return;

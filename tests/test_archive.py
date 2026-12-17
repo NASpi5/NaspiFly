@@ -3,7 +3,7 @@ import asyncio
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
-from app import archive, db, live, lookup, refdata, scheduler, wrapped
+from app import archive, db, live, lookup, refdata, scheduler, stats, wrapped
 from app.util import haversine_km, iso, now_utc, parse_dt
 
 
@@ -325,3 +325,114 @@ def test_export_and_wipe_include_the_archive(client, mock):
     assert next(r for r in exported if r["source"] == "trip")["trip_id"] == tid
     assert client.post("/api/wipe", json={"confirm": "DELETE"}).json()["ok"]
     assert db.rows("SELECT * FROM archive") == [] and client.get("/api/archive").json()["trips"] == []
+
+
+# ------------------------------------------------------------------ deleted or moved trips
+
+def test_trip_deleted_soon_after_landing_is_archived(client, mock):
+    now = now_utc().replace(microsecond=0)
+    t = lookup.manual_flight("AZ201", _london_day(0), "LCY", "LIN", "10:05", None)
+    t.update({"sched_dep": iso(now - timedelta(hours=3)), "sched_arr": iso(now - timedelta(minutes=30))})
+    tid = db.save_trip(t)
+    hidden = db.save_trip({**t, "code": "AZ203"})
+    db.merge_options(hidden, {"archive_hidden": True})
+    db.execute("UPDATE trips SET created_at=?", (iso(now - timedelta(days=5)),))  # added when it was booked
+    assert archive.archive_finished() == 0  # in half an hour ago: the hourly job would still wait
+    assert client.delete(f"/api/trips/{tid}").json()["ok"]
+    rows = _rows()
+    assert len(rows) == 1 and rows[0]["trip_id"] is None and rows[0]["code"] == "AZ201"
+    # Still to come, its entry deleted from the archive before, or added when it was already over (the wrong day,
+    # put right by deleting it and adding it again): deleting the trip adds nothing.
+    soon = _trip(_london_day(-3))
+    slip = db.save_trip({**t, "code": "AZ205"})
+    for other in (soon, hidden, slip):
+        assert client.delete(f"/api/trips/{other}").json()["ok"]
+    assert len(_rows()) == 1
+    assert client.delete("/api/trips/99999").json()["ok"]  # nothing there: as before
+
+
+def test_moved_trip_is_archived_again_for_its_new_day(client, mock):
+    tid = _trip(_london_day(1))  # typed with the wrong day: archived at once
+    _landed(tid)
+    archive.archive_finished()
+    assert [r["local_date"] for r in _rows()] == [_london_day(1)]
+    # A new arrival time only: the same run, the entry stays.
+    client.put(f"/api/trips/{tid}", json={"arr_time": "13:05"})
+    assert len(_rows()) == 1
+    later = _london_day(-3)
+    assert client.put(f"/api/trips/{tid}", json={"date": later}).status_code == 200
+    assert _rows() == []  # the old day's entry no longer stands for the trip
+    assert archive.archive_finished() == 0  # and the new day is still to come
+    trip = db.get_trip(tid)
+    _landed(tid, dep_late=5, arr_late=0)
+    assert archive.archive_finished(parse_dt(trip["sched_arr"]) + timedelta(hours=2, minutes=5)) == 1
+    rows = _rows()
+    assert len(rows) == 1 and (rows[0]["trip_id"], rows[0]["local_date"], rows[0]["dep_delay"]) == (tid, later, 5)
+
+
+def test_moved_after_a_cancellation_keeps_the_cancellation(client, mock):
+    tid = _trip(_london_day(2))
+    live.store(tid, {"source": "flightaware", "found": True, "status": "Cancelled", "cancelled": True})
+    archive.archive_finished()
+    assert [(r["trip_id"], r["cancelled"]) for r in _rows()] == [(tid, 1)]
+    later = _london_day(-3)  # rebooked onto a flight three days on
+    client.put(f"/api/trips/{tid}", json={"date": later})
+    assert [(r["trip_id"], r["cancelled"]) for r in _rows()] == [(None, 1)]
+    _landed(tid)
+    trip = db.get_trip(tid)
+    archive.archive_finished(parse_dt(trip["sched_arr"]) + timedelta(hours=3))
+    assert [(r["trip_id"], r["cancelled"], r["local_date"]) for r in _rows()] == \
+        [(None, 1, _london_day(2)), (tid, 0, later)]
+
+
+def test_british_train_keeps_the_delay_the_board_last_showed(client, mock):
+    day = _london_day(1)
+    on_board = db.save_trip(lookup.uk_train("LST", "SSD", day, "08:30", "09:17"))
+    live.store(on_board, {"source": "ldb", "found": True, "status": "Expected 08:38", "cancelled": False,
+                          "dep_delay_now": 8, "arr_delay_now": 6, "platform": "9"})
+    # The board read long before it left was a guess: nothing taken from it.
+    early = db.save_trip(lookup.uk_train("LST", "SSD", day, "10:30", "11:17"))
+    live.store(early, {"source": "ldb", "found": True, "status": "Expected 10:52", "cancelled": False,
+                       "dep_delay_now": 22, "arr_delay_now": 20})
+    db.execute("UPDATE live SET fetched_at=? WHERE trip_id=?",
+               (iso(parse_dt(db.get_trip(early)["sched_dep"]) - timedelta(hours=1)), early))
+    # The history, when it has the run, is what happened.
+    seen = db.save_trip(lookup.uk_train("LST", "SSD", day, "12:30", "13:17"))
+    trip = db.get_trip(seen)
+    live.store(seen, {"source": "ldb", "found": True, "status": "On time", "cancelled": False,
+                      "dep_delay_now": 0, "arr_delay_now": 0})
+    db.upsert_observation({"kind": "uk_rail", "key": stats.trip_key(trip), "service_date": day, "dep_code": "LST",
+                           "arr_code": "SSD", "sched_dep": trip["sched_dep"], "sched_arr": trip["sched_arr"],
+                           "act_dep": iso(parse_dt(trip["sched_dep"]) + timedelta(minutes=2)),
+                           "act_arr": iso(parse_dt(trip["sched_arr"]) + timedelta(minutes=4)),
+                           "dep_delay": 2, "arr_delay": 4, "source": "hsp", "source_id": "202612150001"})
+    archive.archive_finished()
+    by_trip = {r["trip_id"]: r for r in archive.list_rows()}
+    a, b, c = by_trip[on_board], by_trip[early], by_trip[seen]
+    assert (a["dep_delay"], a["arr_delay"], a["act_dep"], a["act_arr"]) == (8, 6, None, None)
+    assert a["extra"] == {"platform": "9", "delay_from": "board"}
+    assert (b["dep_delay"], b["arr_delay"], b["extra"]) == (None, None, {})
+    assert (c["dep_delay"], c["arr_delay"], c["act_dep"]) == (2, 4, iso(parse_dt(trip["sched_dep"]) + timedelta(minutes=2)))
+    assert "delay_from" not in c["extra"]
+
+
+def test_add_past_flight_from_long_ago_is_refused_plainly(client, mock):
+    for body in ({"date": "1025-06-14", "dep": "LCY", "arr": "LIN"},
+                 {"date": "0001-01-01", "dep": "LIN", "arr": "LCY", "dep_time": "00:30"}):
+        r = client.post("/api/archive", json=body)
+        assert r.status_code == 400 and "1900" in r.json()["detail"], r.text
+    assert client.get("/api/archive").json()["years"] == []
+    assert client.post("/api/archive", json={"date": "1990-06-14", "dep": "LCY", "arr": "LIN"}).status_code == 200
+
+
+def test_wrapped_persona_counts_only_the_trips_with_a_time():
+    untimed = [_w(i, "flight", "LCY", "LIN", f"2025-03-{i + 3:02d}", None, "Europe/London", 960, None, ("GB", "IT"))
+               for i in range(9)]  # Monday to Wednesday and on: typed in with the date only
+    early = _w(20, "flight", "LCY", "AMS", "2025-04-08", "2025-04-08T05:10:00Z", "Europe/London", 320, 70, ("GB", "NL"))
+    w = wrapped.build(2025, untimed + [early], [])
+    assert w["persona"]["name"] not in ("Early bird", "Night owl")
+    # With most trips timed, it says how many had a time.
+    timed = [_w(30 + i, "flight", "LCY", "AMS", f"2025-04-{8 + i:02d}", f"2025-04-{8 + i:02d}T{h}:10:00Z", "Europe/London",
+                320, 70, ("GB", "NL")) for i, h in enumerate(("05", "05", "05", "11"))]
+    w = wrapped.build(2025, untimed[:2] + timed, [])
+    assert w["persona"] == {"name": "Early bird", "why": "Of the 4 trips with a departure time, 3 left before 8 in the morning."}
