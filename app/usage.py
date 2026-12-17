@@ -273,7 +273,9 @@ def report(now: datetime | None = None) -> dict:
         entry["limit"] = _limit(key, month, now)
         entry["status"] = _status(entry)
         out.append(entry)
+    since = (db.row("SELECT MIN(day) AS d FROM usage_day") or {}).get("d")
     return {"month": month_key(now), "month_days": days, "day_of_month": now.day,
+            "daily_since": since,  # day-by-day counts began with this page; before it only months were kept
             "resets_on": nxt.isoformat(), "days": DAYS, "first_day": (now.date() - timedelta(days=DAYS - 1)).isoformat(),
             "warn_pct": WARN_PCT, "providers": out, "at": iso(now)}
 

@@ -741,3 +741,4 @@ body.wr-open .toast { z-index: 80; }
 .use-free .chip { font-size: 11.5px; padding: 1px 6px; vertical-align: 1px; }
 .use-old { display: flex; gap: 6px; align-items: center; }
 .use-intro { margin: 14px 0 0; }
+.use-row .grow { flex: 1; min-width: 0; }

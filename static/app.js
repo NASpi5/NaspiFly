@@ -2251,15 +2251,15 @@ function useMeter(used, capv, label) {
 /* Settings' short version: the two paid sources. */
 function useMeterRow(name, on, used, capv, unit) {
   if (!on) return `<div class="provider"><span class="dot"></span><div class="grow"><div class="t1">${esc(name)}</div><div class="t2 small muted">Not configured</div></div></div>`;
-  const text = capv || unit === "usd" ? `${useAmount(used, unit)} of ${useAmount(capv, unit)} this month` : `${useAmount(used, unit)} this month, no cap`;
+  const text = capv || unit === "usd" ? `${unit === "usd" ? usd(used) : Math.round(used)} of ${useAmount(capv, unit)} this month` : `${useAmount(used, unit)} this month, no cap`;
   return `<div class="provider use-row"><span class="dot on"></span><div class="grow"><div class="t1">${esc(name)}</div>
     <div class="t2 small muted">${esc(text)}</div>${capv || unit === "usd" ? useMeter(used, capv, text) : ""}</div></div>`;
 }
 /* 30 days as bars, today last. Drawn, so it says the same in words for screen readers. */
-function useSpark(series, unit, firstDay) {
+function useSpark(series, unit, firstDay, rep) {
   const max = Math.max(...series, 0);
   const total = series.reduce((a, b) => a + b, 0);
-  if (!max) return `<p class="small muted spark-none">Nothing in the last ${series.length} days.</p>`;
+  if (!max) return `<p class="small muted spark-none">${useNew(rep) ? "Counted day by day from today, so the chart fills in from here." : `Nothing in the last ${series.length} days.`}</p>`;
   const w = 4, gap = 2, h = 28, W = series.length * (w + gap) - gap;
   const bars = series.map((v, i) => {
     const bh = v ? Math.max(2, (v / max) * h) : 0;
@@ -2271,6 +2271,8 @@ function useSpark(series, unit, firstDay) {
   return `<div class="spark"><svg viewBox="0 0 ${W} ${h}" width="${W}" height="${h}" preserveAspectRatio="none" aria-hidden="true">${bars}</svg>
     <span class="small muted">${esc(words)}</span></div>`;
 }
+/* Day-by-day counting began with this page: on its first day "today" is only part of the day. */
+const useNew = (rep) => !rep.daily_since || rep.daily_since >= rep.at.slice(0, 10);
 const USE_STATUS = { ok: ["good", "Fine"], warn: ["warn", "Near the limit"], stop: ["bad", "Stopped: limit reached"], paused: ["neutral", "Paused"], off: ["neutral", "Not set up"] };
 function useChip(p) {
   const [tone, text] = USE_STATUS[p.status] || USE_STATUS.ok;
@@ -2306,8 +2308,8 @@ function usePaid(p, rep) {
     }
   }
   if (p.configured) {
-    body += `<p class="small muted">Today: ${esc(useAmount(p.today.calls, p.key === "aerodatabox" ? "units" : "calls"))}${p.key === "flightaware" ? `, ${esc(usd(p.today.cost))}` : ""}.</p>`;
-    body += useSpark(p.series, p.series_unit, rep.first_day);
+    if (!useNew(rep)) body += `<p class="small muted">Today: ${esc(useAmount(p.today.calls, p.key === "aerodatabox" ? "units" : "calls"))}${p.key === "flightaware" ? `, ${esc(usd(p.today.cost))}` : ""}.</p>`;
+    body += useSpark(p.series, p.series_unit, rep.first_day, rep);
     body += useReported(p);
   }
   body += `<p class="small muted use-price"><b>Free:</b> ${esc(p.free)}.${p.price ? ` <b>Price:</b> ${esc(p.price)}.` : ""}</p>`;
@@ -2318,7 +2320,7 @@ function usePaid(p, rep) {
     body += `<div class="set-group use-ctl">
       <div class="set-row"><div><label class="t1" for="lim-${p.key}">Monthly limit</label>
         <div class="t2">${isUsd ? `Up to ${esc(usd(ceil))}, the ceiling in the .env file` : ceil ? `Up to ${ceil} units, the ceiling in the .env file` : "The .env file sets no ceiling"}</div></div>
-        <span class="unit">${isUsd ? "<em class=\"pre\">$</em>" : ""}<input class="in sm" type="number" inputmode="decimal" id="lim-${p.key}" min="0" ${ceil ? `max="${ceil}"` : ""} step="${isUsd ? "0.01" : "1"}" value="${L && (L.cap || isUsd) ? L.cap : ""}">${isUsd ? "" : "<em>units</em>"}</span></div>
+        <span class="unit">${isUsd ? "<em class=\"pre\">$</em>" : ""}<input class="in sm" type="number" inputmode="decimal" id="lim-${p.key}" min="0" ${ceil ? `max="${ceil}"` : ""} step="${isUsd ? "0.01" : "1"}" value="${L && (L.cap || isUsd) ? (isUsd ? L.cap.toFixed(2) : L.cap) : ""}">${isUsd ? "" : "<em>units</em>"}</span></div>
       <div class="actions"><button class="btn tonal" type="button" data-lim-reset="${field}" ${L && L.own ? "" : "hidden"}>Back to the .env ceiling</button>
         <button class="btn" type="button" data-lim-save="${p.key}" data-field="${field}">Save limit</button></div>
       <div class="set-row"><div><div class="t1">Pause</div><div class="t2">No calls at all until you switch it back on. The free sources carry on.</div></div>
@@ -2333,7 +2335,8 @@ function useFree(p, rep) {
   const bits = [];
   if (!p.configured) bits.push("Not set up");
   else {
-    bits.push(`${p.month.calls} ${p.month.calls === 1 ? "call" : "calls"} this month`, `${p.today.calls} today`);
+    bits.push(`${p.month.calls} ${p.month.calls === 1 ? "call" : "calls"} this month`);
+    if (!useNew(rep)) bits.push(`${p.today.calls} today`);
     if (L && L.per === "day") bits.push(`${L.used} of ${L.cap} route plans today (NaspiFly's own cap)`);
     if (p.key === "tfl") bits.push(p.app_key ? "with an app key" : "no app key");
   }
@@ -2343,7 +2346,7 @@ function useFree(p, rep) {
     <div class="t2 small muted">${esc(p.use)}</div>
     <div class="t2 small use-n">${esc(bits.join(", "))}</div>
     ${L && L.per === "day" && p.configured ? useMeter(L.used, L.cap, `${L.used} of ${L.cap} today`) : ""}
-    ${p.configured ? useSpark(p.series, p.series_unit, rep.first_day) : ""}
+    ${p.configured ? useSpark(p.series, p.series_unit, rep.first_day, rep) : ""}
     ${useReported(p)}
     <div class="t2 small muted">${esc(p.free)}.${p.dashboard ? ` <a href="${esc(p.dashboard)}" target="_blank" rel="noopener noreferrer">Account ${ic("open", "sm")}</a>` : ""}</div></div></li>`;
 }
