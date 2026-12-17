@@ -73,6 +73,17 @@ DESTINATION_PHOTOS = env_on("DESTINATION_PHOTOS")
 RFI_URL = env("RFI_URL", "https://iechub.rfi.it/ArriviPartenze/ArrivalsDepartures").rstrip("/")
 ITALIAN_TRAINS_ENABLED = env_on("ITALIAN_TRAINS_ENABLED")
 
+# Where planes are: free ADS-B feeds (adsb.lol, then adsb.fi), asked by the aircraft's registration only.
+# They show your plane on the map before take-off (while it flies in) and in the air, for free. 0 switches them off
+# (FlightAware's paid position, capped by FLIGHTAWARE_BUDGET_USD, is then the only source).
+ADSB_POSITIONS = env_on("ADSB_POSITIONS")
+ADSB_URLS = [u.strip().rstrip("/") for u in env("ADSB_URLS", "https://api.adsb.lol/v2,https://opendata.adsb.fi/api/v2").split(",") if u.strip()]
+
+# Airport weather (METAR) from aviationweather.gov, by airport code only: fog, storms, snow and strong wind are
+# named as likely reasons for a delay. 0 switches it off.
+AIRPORT_WEATHER = env_on("AIRPORT_WEATHER")
+METAR_URL = env("METAR_URL", "https://aviationweather.gov/api/data/metar").rstrip("/")
+
 # TfL Unified API (app key optional, raises rate limits)
 TFL_APP_KEY = env("TFL_APP_KEY")
 

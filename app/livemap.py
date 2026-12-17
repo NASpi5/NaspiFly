@@ -46,6 +46,14 @@ def great_circle(a: tuple[float, float], b: tuple[float, float], n: int = 64) ->
     return out
 
 
+def bearing(a: tuple[float, float], b: tuple[float, float]) -> int:
+    """Initial compass bearing from a to b, in whole degrees (0 = north, 90 = east)."""
+    la1, la2, dl = math.radians(a[0]), math.radians(b[0]), math.radians(b[1] - a[1])
+    y = math.sin(dl) * math.cos(la2)
+    x = math.cos(la1) * math.sin(la2) - math.sin(la1) * math.cos(la2) * math.cos(dl)
+    return round(math.degrees(math.atan2(y, x)) % 360)
+
+
 def along(a, b, fraction: float) -> tuple[float, float]:
     """The point a given fraction of the way from a to b along the great circle."""
     pts = great_circle(a, b, 200)

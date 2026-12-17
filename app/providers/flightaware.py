@@ -42,6 +42,19 @@ async def flights(ident: str, start=None, end=None, max_pages: int = 1) -> list[
     return data.get("flights") or []
 
 
+async def flight_by_id(fa_flight_id: str) -> dict | None:
+    """One flight by FlightAware's own id (e.g. the one bringing your plane in), normalised. One result set."""
+    if not configured():
+        raise NotConfigured(PROVIDER, "FLIGHTAWARE_API_KEY not set")
+    if spend_this_month() + COST_PER_PAGE > config.FLIGHTAWARE_BUDGET_USD:
+        raise ProviderError(PROVIDER, f"monthly budget ${config.FLIGHTAWARE_BUDGET_USD:.2f} reached")
+    resp = await request(PROVIDER, "GET", f"{config.FLIGHTAWARE_URL}/flights/{quote(fa_flight_id, safe='')}",
+                         headers={"x-apikey": config.FLIGHTAWARE_API_KEY}, retries=1)
+    db.add_usage(PROVIDER, 1, COST_PER_PAGE)
+    found = json_body(PROVIDER, resp).get("flights") or []
+    return normalize(found[0]) if found else None
+
+
 POSITION_COST = 0.010  # per result set, from the AeroAPI price list
 
 
@@ -115,6 +128,17 @@ def normalize(f: dict) -> dict:
         "gate_dep": f.get("gate_origin"), "terminal_dep": f.get("terminal_origin"),
         "baggage": f.get("baggage_claim"),
         "operator_icao": f.get("operator_icao") or f.get("operator"),
+        # The aircraft, and the flight bringing it in: where your plane is before take-off, and the usual
+        # reason a flight leaves late (the plane arrives late).
+        "registration": f.get("registration"), "aircraft_type": f.get("aircraft_type"),
+        "inbound_fa_id": f.get("inbound_fa_flight_id"),
+        "ident_iata": f.get("ident_iata") or f.get("ident"),
+        "dep_off": iso(_first(f, "actual_off")), "dep_off_est": iso(_first(f, "estimated_off", "scheduled_off")),
+        "arr_on_est": iso(_first(f, "actual_on", "estimated_on", "scheduled_on")),
+        "dep_icao": o.get("code_icao") or o.get("code"), "arr_icao": d.get("code_icao") or d.get("code"),
+        "dep_city": o.get("city"), "arr_city": d.get("city"),
+        "gate_arr": f.get("gate_destination"), "terminal_arr": f.get("terminal_destination"),
+        "progress": f.get("progress_percent"),
     }
 
 

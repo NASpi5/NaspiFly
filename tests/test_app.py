@@ -1265,3 +1265,99 @@ def test_boarding_pass_upload_stops_reading_at_the_limit(client, monkeypatch):
         raise AssertionError("accepted")
     except HTTPException as exc:
         assert exc.status_code == 413 and len(chunks) == 3
+
+
+# ---------------------------------------------------------------- your plane before take-off, and why it's late
+
+def _today_flight(client):
+    up = datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(hours=2)
+    r = client.post("/api/trips", json={"kind": "flight", "date": up.astimezone(ZoneInfo("Europe/London")).date().isoformat(),
+                                        "number": "FR8346", "dep": "STN", "arr": "BRI",
+                                        "dep_time": up.astimezone(ZoneInfo("Europe/London")).strftime("%H:%M")})
+    return r.json()["id"]
+
+
+def test_inbound_plane_and_knock_on_delay(client, mock):
+    from app.providers import flightaware
+    tid = _today_flight(client)
+    before = flightaware.spend_this_month()
+    d = client.get(f"/api/trips/{tid}/live?refresh=1").json()
+    lv = d["live"]
+    assert lv["registration"] == "EI-DCL" and lv["aircraft_type"] == "B738"
+    inb = lv["inbound"]
+    assert inb["ident"] == "FR8345" and inb["from_code"] == "BRI" and inb["from_lat"] and inb["arr_delay_now"] == 50
+    assert round(flightaware.spend_this_month() - before, 3) == 0.01  # the flight, and the one bringing its plane
+    ex = d["explain"]
+    kinds = [r["kind"] for r in ex["reasons"]]
+    assert "inbound" in kinds
+    text = next(r["text"] for r in ex["reasons"] if r["kind"] == "inbound")
+    assert "comes from Bari as FR8345" in text and "50 min late" in text and "turn it round" in text.replace("Turning it round", "turn it round")
+    assert ex["expected_delay"] >= 35  # in at +10 min, 30 min to turn round: leaves ~40 min late
+    assert ex["headline"].startswith("Likely to leave about") and "plane is coming in late" in ex["headline"]
+
+
+def test_map_before_take_off_shows_the_incoming_plane(client, mock):
+    tid = _today_flight(client)
+    client.get(f"/api/trips/{tid}/live?refresh=1")
+    mock.adsb = {"ac": [{"hex": "4ca7b5", "r": "EI-DCL", "flight": "RYR5PL  ", "lat": 47.1, "lon": 5.2, "alt_baro": 36000,
+                         "gs": 440.2, "track": 315.4, "seen_pos": 2.1}], "now": 1797523025500, "total": 1}
+    m = client.get(f"/api/trips/{tid}/map").json()
+    assert not m["airborne"] and m["position"] is None
+    ip = m["inbound_position"]
+    assert ip["source"] == "adsb" and ip["lat"] == 47.1 and ip["alt_ft"] == 36000 and ip["heading"] == 315 and ip["speed_kt"] == 440
+    assert m["inbound"]["ident"] == "FR8345" and m["inbound"]["from_code"] == "BRI"
+    assert m["dep"]["code"] == "STN" and m["arr"]["code"] == "BRI" and m["aircraft"]["registration"] == "EI-DCL"
+    assert mock.adsb_asked == ["/v2/reg/EI-DCL"]  # the registration only
+    client.get(f"/api/trips/{tid}/map")
+    assert len(mock.adsb_asked) == 1  # kept a minute
+    assert not any(c.url.path.endswith("/position") for c in mock.calls)  # free feed found it: no paid position
+
+
+def test_inbound_plane_estimated_when_no_feed_sees_it(client, mock, monkeypatch):
+    tid = _today_flight(client)
+    client.get(f"/api/trips/{tid}/live?refresh=1")
+    monkeypatch.setattr(config, "FLIGHTAWARE_API_KEY", "")
+    m = client.get(f"/api/trips/{tid}/map").json()
+    ip = m["inbound_position"]
+    assert ip["estimated"] and ip["source"] == "estimate"
+    assert 41 < ip["lat"] < 52  # somewhere between Bari and Stansted
+
+
+def test_weather_named_as_a_reason(client, mock):
+    tid = _today_flight(client)
+    mock.metar = [{"icaoId": "EGSS", "reportTime": "2026-12-17T16:00:00.000Z", "visib": 0.25, "wxString": "FG",
+                   "wspd": 3, "clouds": [{"cover": "OVC", "base": 100}], "fltCat": "LIFR", "rawOb": "EGSS 171550Z 0400 FG OVC001"}]
+    ex = client.get(f"/api/trips/{tid}/live?refresh=1").json()["explain"]
+    w = [r["text"] for r in ex["reasons"] if r["kind"] == "weather"]
+    assert w and "fog" in w[0] and "visibility 400 m" in w[0] and "departures" in w[0]
+    assert any(c.url.host == "aviationweather.gov" and c.url.params["ids"] == "EGSS,LIBD" for c in mock.calls)
+
+
+def test_pulse_is_small_and_answers_304_when_unchanged(client, mock):
+    tid = _airborne_flight(client)
+    r = client.get(f"/api/trips/{tid}/pulse")
+    assert r.status_code == 200 and len(r.content) < 900
+    body = r.json()
+    assert body["p"] and len(body["p"]) == 7 and body["t"][2]  # position, and the take-off time
+    again = client.get(f"/api/trips/{tid}/pulse", headers={"If-None-Match": r.headers["etag"]})
+    assert again.status_code == 304 and not again.content
+
+
+def test_world_geometry_is_served_compressed(client):
+    r = client.get("/geo/world.json", headers={"Accept-Encoding": "gzip"})
+    assert r.status_code == 200 and r.headers.get("content-encoding") == "gzip"
+    g = r.json()
+    assert g["q"] == 100 and len(g["land"]) > 1000 and len(g["borders"]) > 300
+
+
+def test_explain_turnaround_by_aircraft():
+    from app import explain
+    assert explain.turn_minutes("A319") == 30 and explain.turn_minutes("AT76") == 25
+    assert explain.turn_minutes("B77W") == 60 and explain.turn_minutes(None) == explain.DEFAULT_TURN
+
+
+def test_adsb_parse_ignores_stale_reports():
+    from app.providers import adsb
+    assert adsb.parse({"ac": [{"lat": 1, "lon": 2, "seen_pos": 900}]}) is None
+    p = adsb.parse({"ac": [{"lat": 45.4, "lon": 9.3, "alt_baro": "ground", "seen_pos": 3}], "now": 1797523025500})
+    assert p["on_ground"] and p["alt_ft"] == 0 and p["at"].endswith("Z")

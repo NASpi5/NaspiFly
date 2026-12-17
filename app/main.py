@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import mimetypes
 import re
 from contextlib import asynccontextmanager
@@ -13,12 +12,13 @@ from typing import Literal
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import booking, config, db, italy, itinerary, live, livemap, lookup, photos, refdata, reminders, routing, scheduler, stats, tickets
-from .providers import aerodatabox, flightaware, hsp, ldb, ntfy, rfi, transitous
+from . import booking, config, db, explain, italy, itinerary, live, livemap, lookup, photos, refdata, reminders, routing, scheduler, stats, tickets
+from .providers import adsb, aerodatabox, flightaware, hsp, ldb, metar, ntfy, rfi, transitous
 from .providers.http import ProviderError, aclose, json_body, request
 from .util import haversine_km, iso, local_span, now_utc, parse_dt, parse_hhmm, tz
 
@@ -43,6 +43,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Puntuale", version=config.VERSION, lifespan=lifespan, docs_url=None, redoc_url=None)
+# Compressed answers: the map's land and borders shrink from 270 KB to under 100 KB, which matters on plane Wi-Fi.
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
 @app.middleware("http")
@@ -391,42 +393,153 @@ def track_url(trip: dict, lv: dict | None) -> str | None:
     return None
 
 
+def _airport_geo(trip: dict, side: str) -> dict | None:
+    lat, lon = trip.get(f"{side}_lat"), trip.get(f"{side}_lon")
+    if lat is None or lon is None:
+        return None
+    return {"code": trip.get(f"{side}_code"), "name": trip.get(f"{side}_name"), "city": trip.get(f"{side}_city"),
+            "lat": lat, "lon": lon, "tz": trip.get(f"{side}_tz")}
+
+
+async def _fa_position(fa_id: str) -> tuple[dict | None, str | None]:
+    """FlightAware's paid position ($0.01), at most one every 3 minutes per flight."""
+    ck = f"fa-pos-{fa_id}"
+    pos = db.cache_get(ck, max_age_s=180)
+    if pos is not None:
+        return (dict(pos, source="flightaware") if pos else None), None
+    try:
+        pos = await flightaware.position(fa_id)
+    except ProviderError as exc:
+        return None, exc.message
+    db.cache_put(ck, pos or {})
+    return (dict(pos, source="flightaware") if pos else None), None
+
+
+def _estimate(a: tuple, b: tuple, off, on) -> dict | None:
+    """Where a plane should be, from when it took off and when it is due to land (no radar)."""
+    if not (off and on and on > off):
+        return None
+    frac = (now_utc() - off) / (on - off)
+    lat, lon = livemap.along(a, b, max(0.0, min(0.98, frac)))
+    return {"lat": round(lat, 4), "lon": round(lon, 4), "heading": livemap.bearing((lat, lon), b), "source": "estimate",
+            "estimated": True}
+
+
+async def _positions(trip: dict, lv: dict) -> dict:
+    """Your plane now: in the air on your flight, or before take-off wherever it is (often flying in to collect
+    you). Free ADS-B first, FlightAware's paid position only while it is airborne, else an estimate."""
+    origin, dest = (trip["dep_lat"], trip["dep_lon"]), (trip["arr_lat"], trip["arr_lon"])
+    airborne = bool(lv.get("dep_act")) and not lv.get("arr_act") and not lv.get("cancelled")
+    inb = lv.get("inbound") or {}
+    inbound_flying = bool(not lv.get("dep_act") and inb.get("dep_act") and not inb.get("arr_act")
+                          and not inb.get("cancelled"))
+    out: dict = {"plane": None, "inbound_plane": None, "error": None}
+    reg = lv.get("registration")
+    if (airborne or not lv.get("arr_act")) and reg and adsb.configured():
+        try:
+            seen = await adsb.position(reg)
+        except ProviderError as exc:
+            seen, out["error"] = None, exc.message
+        if seen:
+            if airborne:
+                out["plane"] = seen
+            elif not lv.get("dep_act"):
+                out["inbound_plane"] = seen  # before take-off the same aircraft is wherever it is now
+    if airborne and not out["plane"]:
+        if lv.get("fa_id") and flightaware.configured():
+            out["plane"], err = await _fa_position(lv["fa_id"])
+            out["error"] = out["error"] or err
+        if not out["plane"]:
+            out["plane"] = _estimate(origin, dest, parse_dt(lv.get("dep_off") or lv.get("dep_act")),
+                                     parse_dt(lv.get("arr_on_est") or lv.get("arr_est") or lv.get("arr_sched") or trip.get("sched_arr")))
+    if inbound_flying and not out["inbound_plane"] and inb.get("from_lat") is not None:
+        if inb.get("fa_id") and flightaware.configured():
+            out["inbound_plane"], err = await _fa_position(inb["fa_id"])
+            out["error"] = out["error"] or err
+        if not out["inbound_plane"]:
+            out["inbound_plane"] = _estimate((inb["from_lat"], inb["from_lon"]), origin,
+                                             parse_dt(inb.get("dep_off") or inb.get("dep_act")),
+                                             parse_dt(inb.get("arr_on_est") or inb.get("arr_est")))
+    for k in ("plane", "inbound_plane"):
+        p = out[k]
+        if p and p.get("heading") is None:
+            p["heading"] = livemap.bearing((p["lat"], p["lon"]), dest if k == "plane" else origin)
+    return out
+
+
 @app.get("/api/trips/{tid}/map")
 async def trip_map(tid: int):
-    """The flight on a map: route, and the plane where FlightAware last saw it (or where the timetable puts it)."""
+    """The flight on a map: both airports, the plane where it is (before take-off too: flying in to collect you),
+    and the flight bringing it. The phone draws it, from land and borders it keeps offline."""
     trip = _trip(tid)
     if trip["kind"] != "flight" or None in (trip.get("dep_lat"), trip.get("arr_lat")):
         return {"map": None}
     lv = live.get_cached(tid) or {}
     origin, dest = (trip["dep_lat"], trip["dep_lon"]), (trip["arr_lat"], trip["arr_lon"])
     airborne = bool(lv.get("dep_act")) and not lv.get("arr_act") and not lv.get("cancelled")
-    pos, estimated, error = None, False, None
-    if airborne and lv.get("fa_id") and flightaware.configured():
-        ck = f"fa-pos-{lv['fa_id']}"
-        pos = db.cache_get(ck, max_age_s=180)  # at most one $0.01 lookup every 3 minutes
-        if pos is None:
-            try:
-                pos = await flightaware.position(lv["fa_id"])
-                db.cache_put(ck, pos or {})
-            except ProviderError as exc:
-                error = exc.message
-        pos = pos or None
-    if airborne and not pos:
-        took_off = parse_dt(lv.get("dep_act"))
-        lands = parse_dt(lv.get("arr_est") or lv.get("arr_sched") or trip.get("sched_arr"))
-        if took_off and lands and lands > took_off:
-            frac = (now_utc() - took_off) / (lands - took_off)
-            lat, lon = livemap.along(origin, dest, max(0.0, min(0.97, frac)))
-            pos, estimated = {"lat": lat, "lon": lon}, True
-    plane = (pos["lat"], pos["lon"]) if pos else (dest if lv.get("arr_act") else None)
+    pos = await _positions(trip, lv) if lv.get("found") else {"plane": None, "inbound_plane": None, "error": None}
+    plane_pos = pos["plane"]
+    plane = (plane_pos["lat"], plane_pos["lon"]) if plane_pos else (dest if lv.get("arr_act") else None)
     total = haversine_km(*origin, *dest) or 1
-    progress = 1.0 if lv.get("arr_act") else (min(1.0, haversine_km(*origin, *plane) / total) if pos else 0.0)
-    if pos and pos.get("heading") is None:
-        nxt = livemap.along(plane, dest, 0.05)
-        pos["heading"] = round(math.degrees(math.atan2(nxt[1] - plane[1], nxt[0] - plane[0])) % 360)
+    progress = 1.0 if lv.get("arr_act") else (min(1.0, haversine_km(*origin, *plane) / total) if plane_pos else 0.0)
+    inb = lv.get("inbound") or {}
+    inbound = None
+    if inb and not lv.get("dep_act") and inb.get("from_lat") is not None:
+        inbound = {k: inb.get(k) for k in ("ident", "status", "from_code", "from_city", "from_lat", "from_lon", "from_tz",
+                                           "dep_sched", "dep_est", "dep_act", "dep_off", "arr_sched", "arr_est", "arr_act",
+                                           "arr_on_est", "arr_delay_now", "dep_delay_now", "cancelled")}
+    times = {k: lv.get(k) for k in ("dep_sched", "dep_est", "dep_act", "dep_off", "dep_off_est", "arr_sched", "arr_est",
+                                     "arr_act", "arr_on_est")}
     return {"map": livemap.render(origin, dest, plane), "airborne": airborne, "landed": bool(lv.get("arr_act")),
-            "position": pos, "estimated": estimated, "error": error, "progress": round(progress, 3),
-            "km_total": round(total), "track_url": track_url(trip, lv)}
+            "position": plane_pos, "estimated": bool(plane_pos and plane_pos.get("estimated")), "error": pos["error"],
+            "progress": round(progress, 3), "km_total": round(total), "track_url": track_url(trip, lv),
+            "dep": _airport_geo(trip, "dep"), "arr": _airport_geo(trip, "arr"), "times": times,
+            "aircraft": {"type": lv.get("aircraft_type"), "registration": lv.get("registration")},
+            "inbound": inbound, "inbound_position": pos["inbound_plane"], "fetched_at": lv.get("fetched_at")}
+
+
+async def _explain(trip: dict, lv: dict | None) -> dict | None:
+    """Why it is (or will be) late. Airport weather is read only on travel day, for flights."""
+    if not lv or not lv.get("found"):
+        return None
+    weather = {}
+    if trip["kind"] == "flight" and metar.configured() and not lv.get("arr_act"):
+        codes = [lv.get("dep_icao") or (refdata.airport(trip.get("dep_code")) or {}).get("icao"),
+                 lv.get("arr_icao") or (refdata.airport(trip.get("arr_code")) or {}).get("icao")]
+        try:
+            weather = await metar.latest([c for c in codes if c])
+        except ProviderError as exc:
+            log.info("airport weather: %s", exc.message)
+    return explain.explain(trip, lv, weather)
+
+
+@app.get("/api/trips/{tid}/pulse")
+async def trip_pulse(tid: int, request: Request):
+    """Everything the in-flight view needs, in a few hundred bytes, for slow or metered Wi-Fi (on a plane):
+    status, times, the plane's position and the reason for a delay. Same answer again: 304 with no body."""
+    trip = _trip(tid)
+    lv = live.get_cached(tid) or {}
+    pos = {"plane": None, "inbound_plane": None}
+    if trip["kind"] == "flight" and lv.get("found") and trip.get("dep_lat") is not None and trip.get("arr_lat") is not None:
+        pos = await _positions(trip, lv)
+    why = await _explain(trip, lv)
+
+    def p(x):
+        return [x["lat"], x["lon"], x.get("heading"), x.get("alt_ft"), x.get("speed_kt"), x.get("at"),
+                1 if x.get("estimated") else 0] if x else None
+
+    body = {"s": lv.get("status"), "c": 1 if lv.get("cancelled") else 0,
+            "t": [lv.get(k) for k in ("dep_sched", "dep_est", "dep_act", "dep_off", "arr_sched", "arr_est", "arr_act", "arr_on_est")],
+            "g": lv.get("gate"), "b": lv.get("baggage"), "p": p(pos["plane"]), "i": p(pos["inbound_plane"]),
+            "h": (why or {}).get("headline"), "r": [r["text"] for r in (why or {}).get("reasons", [])][:4],
+            "f": lv.get("fetched_at")}
+    import hashlib
+    import json as _json
+    raw = _json.dumps(body, separators=(",", ":"))
+    etag = '"' + hashlib.sha1(raw.encode()).hexdigest()[:16] + '"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    return Response(raw, media_type="application/json", headers={"ETag": etag})
 
 
 @app.get("/api/trips/{tid}/photo")
@@ -555,7 +668,7 @@ async def trip_live(tid: int, refresh: bool = False):
     if refresh:
         await scheduler.poll_live(force_trip=tid)
     lv = live.get_cached(tid)
-    return {"live": lv, "in_window": live.window(trip, lv=lv)[0]}
+    return {"live": lv, "in_window": live.window(trip, lv=lv)[0], "explain": await _explain(trip, lv)}
 
 
 @app.get("/api/trips/{tid}/routes")

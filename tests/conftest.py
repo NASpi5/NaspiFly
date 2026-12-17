@@ -37,6 +37,22 @@ class Mock:
         self.ntfy: list[dict] = []
         self.hsp_fail = False
         self.tfl_offset_days = 0
+        self.adsb = {"ac": [], "msg": "No error", "now": 0, "total": 0}
+        self.adsb_asked: list[str] = []
+        self.metar: list = []
+
+    def fa_inbound(self):
+        """The flight bringing the plane for today's FR8346 in from Bari: due in 50 min late."""
+        up = datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(hours=2)
+        z = lambda d: d.isoformat().replace("+00:00", "Z")  # noqa: E731
+        return {"ident": "RYR8345", "ident_iata": "FR8345", "fa_flight_id": "RYR8345-inbound", "registration": "EI-DCL",
+                "origin": {"code": "LIBD", "code_icao": "LIBD", "code_iata": "BRI", "timezone": "Europe/Rome", "city": "Bari"},
+                "destination": {"code": "EGSS", "code_icao": "EGSS", "code_iata": "STN", "timezone": "Europe/London", "city": "London"},
+                "scheduled_out": z(up - timedelta(hours=3, minutes=20)), "actual_out": z(up - timedelta(hours=2, minutes=30)),
+                "actual_off": z(up - timedelta(hours=2, minutes=18)), "estimated_on": z(up + timedelta(minutes=5)),
+                "scheduled_in": z(up - timedelta(minutes=40)), "estimated_in": z(up + timedelta(minutes=10)),
+                "departure_delay": 50 * 60, "arrival_delay": 50 * 60, "status": "En Route / Delayed",
+                "cancelled": False, "diverted": False}
 
     # --- fixtures -------------------------------------------------------
     def fa_flights(self):
@@ -77,6 +93,7 @@ class Mock:
             "estimated_in": (up + timedelta(hours=3, minutes=10)).isoformat().replace("+00:00", "Z"),
             "departure_delay": 35 * 60, "arrival_delay": 30 * 60, "cancelled": False, "diverted": False,
             "status": "Scheduled / Delayed", "gate_origin": "47", "terminal_origin": None,
+            "registration": "EI-DCL", "aircraft_type": "B738", "inbound_fa_flight_id": "RYR8345-inbound",
         })
         return {"flights": flights, "links": None, "num_pages": 1}
 
@@ -323,7 +340,14 @@ class Mock:
                 return httpx.Response(200, json={"fa_flight_id": path.split("/")[-2], "last_position": {
                     "latitude": 46.2, "longitude": 8.9, "altitude": 370, "groundspeed": 452, "heading": 138,
                     "timestamp": "2026-12-03T10:00:00Z", "update_type": "A"}})
+            if path.endswith("/flights/RYR8345-inbound"):
+                return httpx.Response(200, json={"flights": [self.fa_inbound()]})
             return httpx.Response(200, json=self.fa_flights())
+        if host in ("api.adsb.lol", "opendata.adsb.fi"):
+            self.adsb_asked.append(path)
+            return httpx.Response(200, json=self.adsb)
+        if host == "aviationweather.gov":
+            return httpx.Response(200, json=self.metar)
         if host == "aerodatabox.p.rapidapi.com":
             assert request.headers.get("X-RapidAPI-Key") == "adb-test"
             if path.endswith("/delays"):

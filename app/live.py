@@ -7,7 +7,7 @@ from datetime import timedelta
 
 from . import db, italy, refdata, tickets
 from .providers import aerodatabox, flightaware, ldb
-from .providers.http import NotConfigured
+from .providers.http import NotConfigured, ProviderError
 from .util import iso, local_span, minutes_between, now_utc, parse_dt, tz
 
 log = logging.getLogger("puntuale.live")
@@ -89,7 +89,7 @@ async def _poll_flight(trip: dict) -> dict:
             return {"source": "flightaware", "status": "Not found yet", "found": False}
         if best["source_id"] and (best["act_arr"] or best["cancelled"]):
             db.upsert_observation({**best, "kind": "flight", "key": key})
-        return {
+        out = {
             "source": "flightaware", "found": True, "status": best["status"], "cancelled": best["cancelled"],
             "diverted": best["diverted"],
             "dep_sched": best["sched_dep"], "dep_est": best["est_dep"], "dep_act": best["act_dep"],
@@ -97,7 +97,13 @@ async def _poll_flight(trip: dict) -> dict:
             "dep_delay_now": best["dep_delay_now"], "arr_delay_now": best["arr_delay_now"],
             "gate": best["gate_dep"], "terminal": best["terminal_dep"], "baggage": best["baggage"],
             "fa_id": best["source_id"],
+            "registration": best.get("registration"), "aircraft_type": best.get("aircraft_type"),
+            "dep_off": best.get("dep_off"), "dep_off_est": best.get("dep_off_est"), "arr_on_est": best.get("arr_on_est"),
+            "dep_icao": best.get("dep_icao"), "arr_icao": best.get("arr_icao"),
+            "gate_arr": best.get("gate_arr"), "terminal_arr": best.get("terminal_arr"),
         }
+        out["inbound"] = await _inbound(trip, best)
+        return out
     if aerodatabox.configured():
         local_date = trip["local_date"]
         found = await aerodatabox.flight_status(key, local_date)
@@ -120,6 +126,37 @@ async def _poll_flight(trip: dict) -> dict:
             "gate": d["gate"], "terminal": d["terminal"], "baggage": a["baggage"],
         }
     raise NotConfigured("live", "no flight live source configured")
+
+
+def _slim_inbound(n: dict) -> dict:
+    ap = refdata.airport(n.get("dep_code")) or {}
+    return {"fa_id": n.get("source_id"), "ident": n.get("ident_iata"), "status": n.get("status"), "from_tz": ap.get("tz"),
+            "from_code": n.get("dep_code"), "from_city": n.get("dep_city") or ap.get("city"),
+            "from_lat": ap.get("lat"), "from_lon": ap.get("lon"), "to_code": n.get("arr_code"),
+            "dep_sched": n.get("sched_dep"), "dep_est": n.get("est_dep"), "dep_act": n.get("act_dep"),
+            "dep_off": n.get("dep_off"), "arr_sched": n.get("sched_arr"), "arr_est": n.get("est_arr"),
+            "arr_act": n.get("act_arr"), "arr_on_est": n.get("arr_on_est"),
+            "dep_delay_now": n.get("dep_delay_now"), "arr_delay_now": n.get("arr_delay_now"),
+            "cancelled": n.get("cancelled"), "diverted": n.get("diverted"), "registration": n.get("registration")}
+
+
+async def _inbound(trip: dict, best: dict) -> dict | None:
+    """The flight bringing your plane in, until your flight leaves: one extra $0.005 look per poll, and none once
+    the plane is on the ground here (what it last said is kept)."""
+    fid = best.get("inbound_fa_id")
+    if not fid or best.get("act_dep") or best.get("cancelled"):
+        return (get_cached(trip["id"]) or {}).get("inbound") if fid else None
+    last = (get_cached(trip["id"]) or {}).get("inbound") or {}
+    if last.get("fa_id") == fid and last.get("arr_act"):
+        return last
+    if parse_dt(best.get("sched_dep")) and parse_dt(best["sched_dep"]) - now_utc() > timedelta(hours=6):
+        return last or None
+    try:
+        n = await flightaware.flight_by_id(fid)
+    except ProviderError as exc:
+        log.info("inbound flight for trip %s: %s", trip["id"], exc.message)
+        return last or None
+    return _slim_inbound(n) if n else (last or None)
 
 
 async def _poll_uk(trip: dict) -> dict:

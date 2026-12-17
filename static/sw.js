@@ -1,7 +1,7 @@
 // Offline shell + last-known trip data, so a trip you have opened before still opens at the gate with no signal.
-const SHELL = "puntuale-shell-v5";
+const SHELL = "puntuale-shell-v6";
 const DATA = "puntuale-data-v1";
-const ASSETS = ["/", "/styles.css", "/app.js", "/theme.js", "/manifest.webmanifest", "/icons/favicon.svg", "/icons/icon-192.png",
+const ASSETS = ["/", "/styles.css", "/app.js", "/map.js", "/geo/world.json", "/theme.js", "/manifest.webmanifest", "/icons/favicon.svg", "/icons/icon-192.png",
   "/fonts/barlow-latin-400-normal.woff2", "/fonts/barlow-latin-500-normal.woff2", "/fonts/barlow-latin-600-normal.woff2",
   "/fonts/barlow-condensed-latin-600-normal.woff2", "/fonts/barlow-condensed-latin-700-normal.woff2"];
 
@@ -17,6 +17,15 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin) return;
+  if (url.pathname.startsWith("/geo/")) {
+    // Land and borders for the maps: kept with the app (a new version comes with a new SHELL), so a map opens
+    // in the air without asking the network, even on a plane's Wi-Fi that answers slowly or not at all.
+    e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request).then((resp) => {
+      if (resp.ok) { const copy = resp.clone(); caches.open(SHELL).then((c) => c.put(e.request, copy)); }
+      return resp;
+    })));
+    return;
+  }
   if (url.pathname.startsWith("/api/photos/")) {
     // Destination photos never change: keep them, so the trip opens with its picture at the gate.
     e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request).then((resp) => {
@@ -26,7 +35,7 @@ self.addEventListener("fetch", (e) => {
     return;
   }
   if (url.pathname.startsWith("/api/")) {
-    const cacheable = /^\/api\/(trips(\/\d+(\/(stats|routes|photo))?)?|config|settings)$/.test(url.pathname) && !url.search.includes("refresh");
+    const cacheable = /^\/api\/(trips(\/\d+(\/(stats|routes|photo|live|map))?)?|config|settings)$/.test(url.pathname) && !url.search.includes("refresh");
     if (!cacheable) return;
     e.respondWith(fetch(e.request).then((resp) => {
       if (resp.ok) { const copy = resp.clone(); caches.open(DATA).then((c) => c.put(e.request, copy)); }
