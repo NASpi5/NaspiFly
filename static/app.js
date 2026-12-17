@@ -927,11 +927,16 @@ const flightStore = {
   set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode, or full */ } },
   del(k) { try { localStorage.removeItem(k); } catch (e) { /* storage blocked */ } },
 };
-const lowData = (t) => !!t && t.kind === "flight" && t.state !== "past" && !!flightStore.get(LOWDATA + t.id);
-function savedPulse(t) { try { return JSON.parse(flightStore.get(PULSE + t.id)) || null; } catch (e) { return null; } }
+// Each is kept with the flight it was for: a deleted trip's id goes to the next trip added, which isn't that flight
+const flightOf = (t) => `${t.code || ""} ${t.sched_dep}`;
+function flightKept(prefix, t) {
+  try { const v = JSON.parse(flightStore.get(prefix + t.id)); return v && v.flight === flightOf(t) ? v : null; } catch (e) { return null; }
+}
+const lowData = (t) => !!t && t.kind === "flight" && t.state !== "past" && !!flightKept(LOWDATA, t);
+function savedPulse(t) { return flightKept(PULSE, t); }
 function savePulse(t) {
   const m = fm.m || {};
-  flightStore.set(PULSE + t.id, JSON.stringify({ saved: Date.now(), lv: fm.lv, explain: fm.explain,
+  flightStore.set(PULSE + t.id, JSON.stringify({ saved: Date.now(), flight: flightOf(t), lv: fm.lv, explain: fm.explain,
     m: { position: m.position, inbound_position: m.inbound_position, inbound: m.inbound, fetched_at: m.fetched_at } }));
 }
 /* A trip deleted (or every trip, with no id): its mode and kept answers go too. */
@@ -950,7 +955,7 @@ function forgetFlight(tripId) {
       const k = localStorage.key(i) || "";
       if (!k.startsWith(LOWDATA) && !k.startsWith(PULSE)) continue;
       let at = 0;
-      try { const v = localStorage.getItem(k); at = k.startsWith(LOWDATA) ? +v : JSON.parse(v).saved; } catch (e) { /* unreadable: goes */ }
+      try { at = JSON.parse(localStorage.getItem(k)).saved; } catch (e) { /* unreadable: goes */ }
       if (!(Date.now() - at < 3 * 86400000)) localStorage.removeItem(k);
     }
   } catch (e) { /* storage blocked */ }
@@ -987,7 +992,7 @@ async function loadMap(t) {
 /* Plane Wi-Fi mode: everything in one small answer (/pulse), only when it changed. */
 const PULSE_TIMES = ["dep_sched", "dep_est", "dep_act", "dep_off", "arr_sched", "arr_est", "arr_act", "arr_on_est"];
 const PULSE_INBOUND = ["ident", "from_code", "from_city", "from_lat", "from_lon", "from_tz", "dep_est", "dep_act", "dep_off",
-  "arr_est", "arr_on_est", "arr_act", "arr_delay_now"];
+  "arr_est", "arr_on_est", "arr_act", "arr_delay_now", "registration"];
 async function pulse(t, loud) {
   const here = stillHere();
   let r;
@@ -1028,7 +1033,7 @@ function bindLowData(t) {
   b.title = "For this flight: updates every 5 minutes in a few hundred bytes. Without signal the map keeps going from the last times.";
   b.addEventListener("click", () => {
     const on = !lowData(t);
-    if (on) flightStore.set(LOWDATA + t.id, String(Date.now())); else flightStore.del(LOWDATA + t.id);
+    if (on) flightStore.set(LOWDATA + t.id, JSON.stringify({ saved: Date.now(), flight: flightOf(t) })); else flightStore.del(LOWDATA + t.id);
     toast(on ? "Plane Wi-Fi mode for this flight: small updates every 5 minutes" : "Plane Wi-Fi mode off");
     b.setAttribute("aria-pressed", String(on));
     b.innerHTML = lowDataLabel(on);
@@ -1047,9 +1052,10 @@ function flightNow(t, lv, now = Date.now()) {
   const on = ms(l.arr_on_est) && ms(l.arr_on_est) > offPlan ? ms(l.arr_on_est) : arrIn - 8 * 60000;
   // With no time it left, guess it has gone ("air?") only when the app can't know better: no signal, or nothing new
   // from the server for longer than its polls take (10 minutes until half an hour after departure, then 20; 30 on
-  // AeroDataBox). Fresh news with no take-off time means it hasn't left: late, or still at the gate.
-  const poll = l.source === "aerodatabox" ? 30 : now <= ms(l.dep_sched || t.sched_dep) + 30 * 60000 ? 10 : 20;
-  const stale = !l.found || !navigator.onLine || net.down || !l.fetched_at || now - ms(l.fetched_at) > (poll + 5) * 60000;
+  // AeroDataBox), plus the 5 minutes between asks in Plane Wi-Fi mode. Fresh news with no take-off time means it hasn't
+  // left: late, or still at the gate. A poll that failed isn't news, though the server stamps it with the time it tried.
+  const poll = (l.source === "aerodatabox" ? 30 : now <= ms(l.dep_sched || t.sched_dep) + 30 * 60000 ? 10 : 20) + (lowData(t) ? 5 : 0);
+  const stale = !l.found || !!l.error || !navigator.onLine || net.down || !l.fetched_at || now - ms(l.fetched_at) > (poll + 5) * 60000;
   const phase = l.cancelled ? "ground" : l.arr_act ? "landed" : off ? (now >= arrIn ? "landed" : now >= off ? "air" : "ground")
     : !stale ? "ground" : now >= arrIn ? "landed" : now >= offPlan ? "air?" : "ground";
   const frac = phase === "landed" ? 1 : phase === "ground" ? 0 : Math.max(0, Math.min(1, (now - offPlan) / Math.max(1, on - offPlan)));
@@ -1107,6 +1113,8 @@ function drawFlight(refit) {
   } else {
     const inb = m.inbound;
     const ip = m.inbound_position;
+    // the plane the server looks for is the one the incoming flight names: after a swap, not the one first put on yours
+    const yours = inb && inb.registration && inb.registration !== lv.registration ? inb.registration : ac;
     if (inb && inb.from_lat != null && !inb.arr_act && !inb.cancelled && !inb.diverted) {
       const from = [inb.from_lat, inb.from_lon], where = esc(inb.from_city || inb.from_code);
       airports.push({ lat: inb.from_lat, lon: inb.from_lon, code: inb.from_code, r: 3.5, colour: "muted", info: `<b>${where}</b><br>Where your plane is coming from` });
@@ -1125,14 +1133,14 @@ function drawFlight(refit) {
       const lateBy = inb.arr_delay_now >= 5 ? `, ${Math.round(inb.arr_delay_now)} min late` : "";
       if (p) {
         if (inb.dep_act) routes.push({ a: from, b: [p.lat, p.lon], colour: "late", width: 2.6 });
-        plane(p, "late", "Your plane", `<b>Your plane${ac ? ` (${esc(ac)})` : ""}</b><br>${esc(inb.ident || "")} from ${where}${lands ? `, lands ${lands}${esc(lateBy)}` : ""}${!p.estimated && altSpeed(p) ? `<br>${esc(altSpeed(p))}` : ""}`, !!p.estimated);
+        plane(p, "late", "Your plane", `<b>Your plane${yours ? ` (${esc(yours)})` : ""}</b><br>${esc(inb.ident || "")} from ${where}${lands ? `, lands ${lands}${esc(lateBy)}` : ""}${!p.estimated && altSpeed(p) ? `<br>${esc(altSpeed(p))}` : ""}`, !!p.estimated);
         fit.push([p.lat, p.lon]);
       }
       note = !inb.dep_act ? `Your plane is still in ${where}: it flies here as ${esc(inb.ident || "its previous flight")}${inb.dep_est ? `, leaving at ${fTime(inb.dep_est, inb.from_tz || t.dep_tz)}` : ""}.`
         : p && !p.estimated ? `Your plane, live from ${seenBy(p)}${at(p)}: on its way from ${where}${lands ? `, landing ${lands}` : ""}.`
           : `Your plane is on its way from ${where} (position estimated)${lands ? `, landing ${lands}` : ""}.`;
     } else if (seen(ip)) {
-      plane(ip, "late", "Your plane", `<b>Your plane${ac ? ` (${esc(ac)})` : ""}</b><br>${ip.on_ground ? "On the ground" : esc(altSpeed(ip))}`, false);
+      plane(ip, "late", "Your plane", `<b>Your plane${yours ? ` (${esc(yours)})` : ""}</b><br>${ip.on_ground ? "On the ground" : esc(altSpeed(ip))}`, false);
       if (PMap.kmBetween([ip.lat, ip.lon], [dep.lat, dep.lon]) > 3) fit.push([ip.lat, ip.lon]);
       note = inb && inb.arr_act ? `Your plane landed here at ${fTime(inb.arr_act, t.dep_tz)}.` : `Your plane, where ${seenBy(ip)} last saw it${at(ip)}.`;
     } else if (inb && inb.arr_act) {

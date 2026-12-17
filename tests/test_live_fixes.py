@@ -188,6 +188,9 @@ def test_no_departure_time_already_past_is_forecast():
     ex = explain.explain(t, lv, now=now)
     assert next(r["tone"] for r in ex["reasons"] if r["kind"] == "inbound") == "ok"
     assert ex["headline"] == "No new time yet, 25 min late so far"
+    # FlightAware has stopped answering (the server still stamps each try): what it last said is all there is
+    failing = {**lv, "error": "FlightAware: monthly budget $5.00 reached"}
+    assert explain.explain(t, failing, now=now)["headline"] == "Should have left by now"
 
     # while the time is still ahead it is forecast as before
     soon = {**lv, "inbound": None, "dep_est": iso(now + timedelta(minutes=10))}
@@ -220,6 +223,37 @@ def test_pushback_is_not_take_off():
     assert explain.explain(t, {**lv, "source": "aerodatabox"}, now=now)["headline"] == "In the air"
 
 
+def test_no_take_off_time_half_an_hour_after_the_gate_is_in_the_air():
+    """FlightAware may never get a take-off time (no radar at that airport): the plane doesn't stay at the gate,
+    taxiing, for the whole flight."""
+    now = now_utc().replace(second=0, microsecond=0)
+    t = _flight(-40, now)
+    fog = {"EGSS": {"vis_m": 400, "ceiling_ft": 100, "wx": "FG", "wind_kt": 3}}
+    lv = {"source": "flightaware", "found": True, "dep_sched": t["sched_dep"], "dep_act": iso(now - timedelta(minutes=35)),
+          "arr_est": iso(now + timedelta(minutes=120)), "dep_delay_now": 5}
+    progress = lambda ex: next(r["text"] for r in ex["reasons"] if r["kind"] == "progress")  # noqa: E731
+    assert not explain.took_off(lv, now - timedelta(minutes=10))  # 25 minutes after the gate: may still be queueing
+    ex = explain.explain(t, lv, fog, now)
+    assert ex["headline"] == "In the air"
+    assert progress(ex).startswith("Left 5 min late") and "taxiing" not in progress(ex)
+    assert not any(r["kind"] == "weather" for r in ex["reasons"])
+    # no delay known: the gate time is not given as the take-off
+    ex = explain.explain(t, {**lv, "dep_delay_now": None}, now=now)
+    assert progress(ex).startswith("Left the gate at") and "taxiing" not in progress(ex)
+
+
+def test_map_puts_a_plane_with_no_take_off_time_in_the_air(client, mock):
+    tid = _today_flight(client)
+    now = datetime.now(UTC)
+    live.store(tid, {"source": "flightaware", "found": True, "status": "En Route", "fa_id": "RYR8346-upcoming",
+                     "registration": "EI-DCL", "dep_act": iso(now - timedelta(minutes=40)),
+                     "arr_est": iso(now + timedelta(minutes=120))})
+    m = client.get(f"/api/trips/{tid}/map").json()
+    assert m["airborne"] and not m["position"].get("on_ground") and m["progress"] > 0
+    assert len(_paid_positions(mock)) == 1  # free feeds first, as for any plane in the air
+    assert client.get(f"/api/trips/{tid}/pulse").json()["h"] == "In the air"
+
+
 def test_map_keeps_a_taxiing_plane_at_the_gate(client, mock):
     tid = _today_flight(client)
     now = datetime.now(UTC)
@@ -244,7 +278,7 @@ def test_before_take_off_the_inbound_aircraft_is_looked_up(client, mock, yours):
     _upcoming(mock, registration=yours)
     _inbound(mock, registration="EI-IMN")
     tid = _today_flight(client)
-    client.get(f"/api/trips/{tid}/live?refresh=1")
+    d = client.get(f"/api/trips/{tid}/live?refresh=1").json()
     mock.adsb_by_host = {"api.adsb.lol": EMPTY}  # out of range of adsb.lol's receivers, not adsb.fi's
     mock.adsb = _seen()
     m = client.get(f"/api/trips/{tid}/map").json()
@@ -252,6 +286,9 @@ def test_before_take_off_the_inbound_aircraft_is_looked_up(client, mock, yours):
     assert ip["source"] == "adsb.fi" and ip["lat"] == 47.1 and ip["alt_ft"] == 36000
     assert mock.adsb_asked == ["/v2/reg/EI-IMN", "/api/v2/registration/EI-IMN"]
     assert not _paid_positions(mock)
+    # the plane is named as the one looked up, on the map and in why it's late
+    assert m["inbound"]["registration"] == "EI-IMN"
+    assert next(r["text"] for r in d["explain"]["reasons"] if r["kind"] == "inbound").startswith("Your plane (EI-IMN) comes")
 
 
 def test_flightaware_is_paid_only_after_every_free_feed(client, mock):

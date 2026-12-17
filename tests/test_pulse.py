@@ -40,9 +40,9 @@ def test_pulse_before_take_off_brings_the_incoming_flight(client, mock):
     assert b["n"] == 1 and b["e"] is None and b["p"] is None
     assert b["i"][7] == "adsb.lol" and b["i"][0] == 47.1  # credited to the feed that saw it
     j = dict(zip(["ident", "from_code", "from_city", "from_lat", "from_lon", "from_tz", "dep_est", "dep_act", "dep_off",
-                  "arr_est", "arr_on_est", "arr_act", "arr_delay_now"], b["j"]))
+                  "arr_est", "arr_on_est", "arr_act", "arr_delay_now", "registration"], b["j"]))
     m = client.get(f"/api/trips/{tid}/map").json()["inbound"]
-    assert j["ident"] == "FR8345" and j["from_code"] == "BRI"
+    assert j["ident"] == "FR8345" and j["from_code"] == "BRI" and j["registration"] == "EI-DCL"
     assert all(j[k] == m[k] for k in j)  # the same as the full map says
 
 

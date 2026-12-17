@@ -22,6 +22,7 @@ TURN_MIN = (
     (("A33", "A34", "A35", "A38", "B76", "B77", "B78", "B74", "IL9"), 60),
 )
 DEFAULT_TURN = 35
+TAXI_MAX_MIN = 30  # from the gate to the air, de-icing or a queue for the runway included
 SOURCES = {"flightaware": "FlightAware", "aerodatabox": "AeroDataBox", "ldb": "The departure board",
            "rfi": "The station board"}
 
@@ -47,12 +48,16 @@ def _city(code: str | None, fallback: str | None = None) -> str:
     return fallback or ap.get("city") or code or "?"
 
 
-def took_off(lv: dict) -> bool:
+def took_off(lv: dict, now=None) -> bool:
     """Off the ground. FlightAware's dep_act is the gate time (pushback), so a plane queueing for the runway or being
-    de-iced isn't flying yet: its actual_off (dep_off) says when it is. Other sources' dep_act is all they know."""
+    de-iced isn't flying yet: its actual_off (dep_off) says when it is. Other sources' dep_act is all they know.
+    FlightAware may never get a take-off time (no radar at that airport): half an hour after the gate it has gone."""
     if lv.get("dep_off") or lv.get("arr_act"):
         return True
-    return bool(lv.get("dep_act")) and lv.get("source") != "flightaware"
+    gate = parse_dt(lv.get("dep_act"))
+    if not gate:
+        return False
+    return lv.get("source") != "flightaware" or (now or now_utc()) - gate >= timedelta(minutes=TAXI_MAX_MIN)
 
 
 def inbound_coming(trip: dict, inb: dict | None) -> bool:
@@ -93,7 +98,7 @@ def explain(trip: dict, lv: dict | None, weather: dict | None = None, now=None) 
     reasons: list[dict] = []
     flight = trip["kind"] == "flight"
     left = bool(lv.get("dep_act"))
-    airborne = flight and took_off(lv)
+    airborne = flight and took_off(lv, now)
     sched = parse_dt(lv.get("dep_sched") or trip["sched_dep"])
     expected = parse_dt(lv.get("dep_act") or lv.get("dep_est")) or sched
     if lv.get("cancelled"):
@@ -108,7 +113,10 @@ def explain(trip: dict, lv: dict | None, weather: dict | None = None, now=None) 
     inb = lv.get("inbound") or {}
     if eff:
         frm = _city(inb.get("from_code"), inb.get("from_city"))
-        plane = " ".join(x for x in (lv.get("aircraft_type"), lv.get("registration")) if x)
+        # the aircraft the incoming flight names (the one the map shows): after a swap, not the one first put on yours
+        reg = inb.get("registration")
+        plane = reg if reg and reg != lv.get("registration") else \
+            " ".join(x for x in (lv.get("aircraft_type"), lv.get("registration")) if x)
         what = f"Your plane{f' ({plane})' if plane else ''} comes from {frm} as {inb.get('ident') or 'its previous flight'}"
         if eff["landed"]:
             text = f"{what}: it landed at {_hhmm(parse_dt(eff['at_gate']), zone_d)}."
@@ -169,9 +177,9 @@ def explain(trip: dict, lv: dict | None, weather: dict | None = None, now=None) 
             bit = f"{verb} {int(round(dl))} min late"
         elif dl is not None:
             bit = f"{verb} on time"
-        elif airborne:
+        elif lv.get("dep_off") or (airborne and lv.get("source") != "flightaware"):
             bit = f"Took off at {_hhmm(parse_dt(lv.get('dep_off') or lv.get('dep_act')), zone_d)}"
-        else:
+        else:  # FlightAware's gate time, airborne or not: never given as the take-off
             bit = f"Left the gate at {_hhmm(parse_dt(lv.get('dep_act')), zone_d)}"
         if not airborne:
             bit += ", taxiing to the runway"
@@ -190,8 +198,10 @@ def explain(trip: dict, lv: dict | None, weather: dict | None = None, now=None) 
     elif expected and expected <= now:
         # The expected time has gone by and the source hasn't seen it leave: never a time already past as a forecast.
         so_far = max(0, _mins(now - sched)) if sched else 0
-        if lv.get("source") == "ldb" and lv.get("dep_est") and not lv.get("unknown_delay"):
-            headline = "Should have left by now"  # the departure board can't say when a train has gone
+        if lv.get("error") or (lv.get("source") == "ldb" and lv.get("dep_est") and not lv.get("unknown_delay")):
+            # the source isn't answering (what it last said is all there is), or it is the departure board, which
+            # can't say when a train has gone
+            headline = "Should have left by now"
         elif so_far >= 5:
             headline = f"No new time yet, {so_far} min late so far"
         else:

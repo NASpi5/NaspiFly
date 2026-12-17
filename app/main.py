@@ -486,10 +486,10 @@ async def _positions(trip: dict, lv: dict) -> dict:
 
 INBOUND_KEYS = ("ident", "status", "from_code", "from_city", "from_lat", "from_lon", "from_tz", "dep_sched", "dep_est",
                 "dep_act", "dep_off", "arr_sched", "arr_est", "arr_act", "arr_on_est", "arr_delay_now", "dep_delay_now",
-                "cancelled")
-# The same, in the order /pulse sends it: only what the map needs to draw it and say when it lands
+                "cancelled", "registration")
+# The same, in the order /pulse sends it: only what the map needs to draw it, say when it lands and name the plane
 PULSE_INBOUND = ("ident", "from_code", "from_city", "from_lat", "from_lon", "from_tz", "dep_est", "dep_act", "dep_off",
-                 "arr_est", "arr_on_est", "arr_act", "arr_delay_now")
+                 "arr_est", "arr_on_est", "arr_act", "arr_delay_now", "registration")
 
 
 def _inbound_out(trip: dict, lv: dict) -> dict | None:
