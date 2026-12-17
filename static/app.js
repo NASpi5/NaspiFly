@@ -1991,8 +1991,7 @@ async function viewWrapped(year) {
   }
   slides = wrappedSlides(w);
   $$(".wr-nav").forEach((b) => { b.hidden = false; });
-  show(0);
-  $(".wr-nav.next").focus({ preventScroll: true });
+  show(0);  // focus stays on Close: arrow keys move through the slides, and a focused tap zone would draw a ring
 }
 
 /* The last slide as a picture to share: 1080 × 1350, the app's own type on the poster colours. */
