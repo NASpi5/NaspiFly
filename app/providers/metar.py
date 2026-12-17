@@ -9,10 +9,11 @@ from __future__ import annotations
 import re
 
 from .. import config, db
-from .http import json_body, request
+from .http import ProviderError, json_body, request
 
 PROVIDER = "metar"
 ICAO_RE = re.compile(r"^[A-Z]{4}$")
+DOWN_KEY, DOWN_S = "metar-down", 300  # after a failure, ask again in a few minutes, not on every update
 
 
 def configured() -> bool:
@@ -32,10 +33,17 @@ async def latest(icaos: list[str]) -> dict[str, dict]:
         elif hit:
             out[c] = hit
     if missing:
-        resp = await request(PROVIDER, "GET", config.METAR_URL, params={"ids": ",".join(missing), "format": "json"},
-                             timeout=10.0)
-        db.add_usage(PROVIDER, 1)
-        body = json_body(PROVIDER, resp) if resp.content.strip() else []
+        if db.cache_get(DOWN_KEY, max_age_s=DOWN_S) is not None:
+            return out  # it failed a moment ago (and that was reported): no wait on it for every /live and /pulse
+        try:
+            # A plain User-Agent: the service learns the airport codes, not who is asking.
+            resp = await request(PROVIDER, "GET", config.METAR_URL, params={"ids": ",".join(missing), "format": "json"},
+                                 timeout=10.0, headers={"User-Agent": config.user_agent(contact=False)})
+            db.add_usage(PROVIDER, 1)
+            body = json_body(PROVIDER, resp) if resp.content.strip() else []
+        except ProviderError as exc:
+            db.cache_put(DOWN_KEY, exc.message)
+            raise
         got = {}
         for m in body if isinstance(body, list) else []:
             c = (m.get("icaoId") or "").upper()

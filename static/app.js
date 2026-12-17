@@ -987,6 +987,9 @@ function drawFlight(refit) {
   const est = flightNow(t, lv, now);
   const live = navigator.onLine && fm.mAt && now - fm.mAt < 6 * 60000;
   const radar = (p) => p && !p.estimated && (!p.at || now - new Date(p.at) < 10 * 60000);
+  // Credit whoever saw the plane: the ADS-B feed that answered (adsb.lol, adsb.fi), or FlightAware
+  const seenBy = (p) => (/^adsb/.test(p.source || "") ? `ADS-B receivers (${p.source === "adsb" ? "adsb.lol" : p.source})`
+    : p.source === "flightaware" ? "FlightAware" : "live tracking");
   const airports = [
     { ...dep, code: t.dep_code, info: `<b>${esc(t.dep_name || t.dep_code)}</b><br>Leaves ${fTime(lv.dep_act || lv.dep_est || t.sched_dep, t.dep_tz)}` },
     { ...arr, code: t.arr_code, info: `<b>${esc(t.arr_name || t.arr_code)}</b><br>${lv.arr_act ? "Landed" : "Due"} ${fTime(lv.arr_act || lv.arr_est || t.sched_arr, t.arr_tz)}` },
@@ -1003,7 +1006,7 @@ function drawFlight(refit) {
     routes.push({ a: [dep.lat, dep.lon], b: [p.lat, p.lon], colour: "blue", width: 3 });
     plane(p, "blue", "", `<b>${esc(t.code || "Your flight")}</b>${ac ? ` · ${esc(ac)}` : ""}<br>${ghost ? "Where it should be now" : esc(altSpeed(p) || "Live position")}`, ghost);
     note = ghost ? (navigator.onLine ? "Position worked out from the take-off and landing times." : "No signal: position worked out from the last times the app had. It keeps moving.")
-      : `Position from ${m.position.source === "adsb" ? "ADS-B receivers (adsb.lol)" : "FlightAware"}${m.position.at ? ` at ${fTime(m.position.at)}` : ""}.`;
+      : `Position from ${seenBy(m.position)}${m.position.at ? ` at ${fTime(m.position.at)}` : ""}.`;
   } else if (lv.arr_act || est.phase === "landed") {
     routes.push({ a: [dep.lat, dep.lon], b: [arr.lat, arr.lon], colour: "blue", width: 3 });
     note = lv.arr_act ? `Landed at ${fTime(lv.arr_act, t.arr_tz)}.` : "Should have landed by now.";
@@ -1031,7 +1034,7 @@ function drawFlight(refit) {
         fit.push([p.lat, p.lon]);
       }
       note = !inb.dep_act ? `Your plane is still in ${inb.from_city || inb.from_code}: it flies here as ${inb.ident || "its previous flight"}${inb.dep_est ? `, leaving at ${fTime(inb.dep_est, inb.from_tz || t.dep_tz)}` : ""}.`
-        : p && !p.estimated ? `Your plane, live from ${ip.source === "adsb" ? "ADS-B receivers (adsb.lol)" : "FlightAware"}${ip.at ? ` at ${fTime(ip.at)}` : ""}: on its way from ${inb.from_city || inb.from_code}${lands ? `, landing ${lands}` : ""}.`
+        : p && !p.estimated ? `Your plane, live from ${seenBy(ip)}${ip.at ? ` at ${fTime(ip.at)}` : ""}: on its way from ${inb.from_city || inb.from_code}${lands ? `, landing ${lands}` : ""}.`
           : `Your plane is on its way from ${inb.from_city || inb.from_code} (position estimated)${lands ? `, landing ${lands}` : ""}.`;
     } else if (ip && live && radar(ip)) {
       plane(ip, "late", "Your plane", `<b>Your plane${ac ? ` (${esc(ac)})` : ""}</b><br>${ip.on_ground ? "On the ground" : esc(altSpeed(ip))}`, false);

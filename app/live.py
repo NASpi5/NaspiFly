@@ -114,13 +114,15 @@ async def _poll_flight(trip: dict) -> dict:
         dep_est = d["revised"] or d["predicted"]
         arr_est = a["revised"] or a["predicted"]
         status = best.get("status") or ""
+        # Runway times are often missing: once the status says it has gone (or landed), the revised time is when.
+        gone = status.lower() in ("departed", "enroute", "approaching", "arrived")
         return {
             "source": "aerodatabox", "found": True, "status": status, "cancelled": status.lower().startswith("cancel"),
             "diverted": status.lower() == "diverted",
             "dep_sched": d["sched"], "dep_est": dep_est,
-            "dep_act": d["runway"] if status.lower() in ("departed", "enroute", "approaching", "arrived") else None,
+            "dep_act": (d["runway"] or d["revised"]) if gone else None, "dep_off": d["runway"] if gone else None,
             "arr_sched": a["sched"], "arr_est": arr_est,
-            "arr_act": a["runway"] if status.lower() == "arrived" else None,
+            "arr_act": (a["runway"] or a["revised"]) if status.lower() == "arrived" else None,
             "dep_delay_now": minutes_between(parse_dt(dep_est), parse_dt(d["sched"])),
             "arr_delay_now": minutes_between(parse_dt(arr_est), parse_dt(a["sched"])),
             "gate": d["gate"], "terminal": d["terminal"], "baggage": a["baggage"],
@@ -147,8 +149,8 @@ async def _inbound(trip: dict, best: dict) -> dict | None:
     if not fid or best.get("act_dep") or best.get("cancelled"):
         return (get_cached(trip["id"]) or {}).get("inbound") if fid else None
     last = (get_cached(trip["id"]) or {}).get("inbound") or {}
-    if last.get("fa_id") == fid and last.get("arr_act"):
-        return last
+    if last.get("fa_id") == fid and (last.get("arr_act") or last.get("cancelled")):
+        return last  # here, or never coming: nothing new to pay for (a new link has a new id and is looked up)
     if parse_dt(best.get("sched_dep")) and parse_dt(best["sched_dep"]) - now_utc() > timedelta(hours=6):
         return last or None
     try:

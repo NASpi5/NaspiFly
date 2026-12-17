@@ -22,6 +22,8 @@ TURN_MIN = (
     (("A33", "A34", "A35", "A38", "B76", "B77", "B78", "B74", "IL9"), 60),
 )
 DEFAULT_TURN = 35
+SOURCES = {"flightaware": "FlightAware", "aerodatabox": "AeroDataBox", "ldb": "The departure board",
+           "rfi": "The station board"}
 
 
 def turn_minutes(aircraft_type: str | None) -> int:
@@ -45,14 +47,28 @@ def _city(code: str | None, fallback: str | None = None) -> str:
     return fallback or ap.get("city") or code or "?"
 
 
+def took_off(lv: dict) -> bool:
+    """Off the ground. FlightAware's dep_act is the gate time (pushback), so a plane queueing for the runway or being
+    de-iced isn't flying yet: its actual_off (dep_off) says when it is. Other sources' dep_act is all they know."""
+    if lv.get("dep_off") or lv.get("arr_act"):
+        return True
+    return bool(lv.get("dep_act")) and lv.get("source") != "flightaware"
+
+
+def inbound_coming(trip: dict, inb: dict | None) -> bool:
+    """The flight linked as bringing your plane really is: not cancelled, not diverted, bound for your airport (a
+    link to a flight elsewhere is an aircraft swap, or a wrong link)."""
+    if not inb or inb.get("cancelled") or inb.get("diverted"):
+        return False
+    return not (inb.get("to_code") and trip.get("dep_code") and inb["to_code"] != trip["dep_code"])
+
+
 def inbound_effect(trip: dict, lv: dict, now=None) -> dict | None:
     """What the incoming plane means for your departure: when it can leave again, and how late that is."""
     inb = (lv or {}).get("inbound") or {}
     sched = parse_dt(lv.get("dep_sched") or trip["sched_dep"])
-    if not inb or not sched or lv.get("dep_act"):
+    if not inbound_coming(trip, inb) or not sched or lv.get("dep_act"):
         return None
-    if inb.get("to_code") and trip.get("dep_code") and inb["to_code"] != trip["dep_code"]:
-        return None  # diverted, or the aircraft was swapped: it isn't coming here
     now = now or now_utc()
     turn = turn_minutes(lv.get("aircraft_type"))
     landed = parse_dt(inb.get("arr_act"))
@@ -65,7 +81,7 @@ def inbound_effect(trip: dict, lv: dict, now=None) -> dict | None:
         late = 0
     return {"turn_min": turn, "at_gate": iso(at_gate), "ready": iso(ready), "knock_on_min": late,
             "landed": bool(landed), "inbound_late_min": inb.get("arr_delay_now"),
-            "expected_dep": iso(max(sched, ready))}
+            "expected_dep": iso(max(sched, ready) if late else sched)}
 
 
 def explain(trip: dict, lv: dict | None, weather: dict | None = None, now=None) -> dict:
@@ -76,6 +92,8 @@ def explain(trip: dict, lv: dict | None, weather: dict | None = None, now=None) 
     zone_d, zone_a = trip.get("dep_tz") or "UTC", trip.get("arr_tz") or trip.get("dep_tz") or "UTC"
     reasons: list[dict] = []
     flight = trip["kind"] == "flight"
+    left = bool(lv.get("dep_act"))
+    airborne = flight and took_off(lv)
     sched = parse_dt(lv.get("dep_sched") or trip["sched_dep"])
     expected = parse_dt(lv.get("dep_act") or lv.get("dep_est")) or sched
     if lv.get("cancelled"):
@@ -97,10 +115,10 @@ def explain(trip: dict, lv: dict | None, weather: dict | None = None, now=None) 
             tone = "ok" if not eff["knock_on_min"] else "warn"
         else:
             dl = inb.get("arr_delay_now")
-            left = parse_dt(inb.get("dep_act"))
+            went = parse_dt(inb.get("dep_act"))
             late_txt = f", {int(round(dl))} min late" if dl and dl >= 5 else (", on time" if dl is not None and dl < 5 else "")
-            text = (f"{what}. It {'left' if left else 'leaves'} {frm} "
-                    f"{_hhmm(left or parse_dt(inb.get('dep_est') or inb.get('dep_sched')), inb.get('from_tz') or zone_d)}"
+            text = (f"{what}. It {'left' if went else 'leaves'} {frm} "
+                    f"{_hhmm(went or parse_dt(inb.get('dep_est') or inb.get('dep_sched')), inb.get('from_tz') or zone_d)}"
                     f" and reaches the gate here about {_hhmm(parse_dt(eff['at_gate']), zone_d)}{late_txt}.")
             tone = "warn" if eff["knock_on_min"] else "ok"
         if eff["knock_on_min"]:
@@ -112,12 +130,18 @@ def explain(trip: dict, lv: dict | None, weather: dict | None = None, now=None) 
         ready = parse_dt(eff["expected_dep"])
         if ready and ready > expected:
             expected = ready
+    elif flight and inb and not left and (inb.get("cancelled") or inb.get("diverted")):
+        frm = _city(inb.get("from_code"), inb.get("from_city"))
+        what = "cancelled" if inb.get("cancelled") else "diverted to another airport"
+        reasons.append({"kind": "aircraft", "tone": "warn",
+                        "text": f"The flight that was to bring your plane here ({inb.get('ident') or 'its previous flight'}"
+                                f" from {frm}) was {what}, so the airline needs another aircraft. That can mean a delay."})
 
     if flight:
         for side, code, zone in (("dep", lv.get("dep_icao") or (refdata.airport(trip.get("dep_code")) or {}).get("icao"), zone_d),
                                  ("arr", lv.get("arr_icao") or (refdata.airport(trip.get("arr_code")) or {}).get("icao"), zone_a)):
             w = weather.get((code or "").upper())
-            if not w or (side == "dep" and lv.get("dep_act")):  # once it has left, the weather there is behind you
+            if not w or (side == "dep" and airborne):  # once it is in the air, the weather there is behind you
                 continue
             bad = metar.concerns(w)
             if bad:
@@ -129,29 +153,55 @@ def explain(trip: dict, lv: dict | None, weather: dict | None = None, now=None) 
     d_now = lv.get("dep_delay_now")
     if lv.get("reason"):
         reasons.append({"kind": "operator", "tone": "warn", "text": f"Reason given: {lv['reason']}"})
-    elif not lv.get("dep_act") and d_now is not None and d_now >= 10 and not (eff and eff["knock_on_min"]) \
-            and not any(r["kind"] == "weather" for r in reasons):
-        src = {"flightaware": "FlightAware", "aerodatabox": "AeroDataBox"}.get(lv.get("source"), "The live source")
+    elif not left and d_now is not None and d_now >= 10 and not (eff and eff["knock_on_min"]) \
+            and not any(r["kind"] in ("weather", "aircraft") for r in reasons):
+        src = SOURCES.get(lv.get("source"), "The live source")
         reasons.append({"kind": "status", "tone": "warn",
-                        "text": f"{src} expects it to leave {int(round(d_now))} min late. No reason has been published"
-                                " (airlines rarely give one): often air traffic control slots or a crew or ground delay."})
-    if lv.get("dep_act") and flight:
+                        "text": f"{src} expects it to leave {int(round(d_now))} min late. "
+                                + ("No reason has been published (airlines rarely give one): often air traffic control"
+                                   " slots or a crew or ground delay." if flight else "No reason given by the operator yet.")})
+    if left and flight:
         dl = lv.get("dep_delay_now")
         arr = parse_dt(lv.get("arr_act") or lv.get("arr_est"))
-        bit = f"Left {int(round(dl))} min late" if dl and dl >= 5 else "Left on time"
+        # Pushback isn't take-off: with only the gate time it is taxiing (or queueing, or being de-iced).
+        verb = "Left" if airborne else "Left the gate"
+        if dl is not None and dl >= 5:
+            bit = f"{verb} {int(round(dl))} min late"
+        elif dl is not None:
+            bit = f"{verb} on time"
+        elif airborne:
+            bit = f"Took off at {_hhmm(parse_dt(lv.get('dep_off') or lv.get('dep_act')), zone_d)}"
+        else:
+            bit = f"Left the gate at {_hhmm(parse_dt(lv.get('dep_act')), zone_d)}"
+        if not airborne:
+            bit += ", taxiing to the runway"
         if arr and not lv.get("arr_act"):
             ad = lv.get("arr_delay_now")
-            caught = dl and ad is not None and dl - ad >= 5
+            caught = airborne and dl and ad is not None and dl - ad >= 5
             bit += f"; due in {_hhmm(arr, zone_a)}" + (f", making up {int(round(dl - ad))} min in the air" if caught else "")
         reasons.append({"kind": "progress", "tone": "info", "text": bit + "."})
 
     delay = max(0, _mins(expected - sched)) if expected and sched else None
-    if lv.get("dep_act"):
-        headline = "In the air" if not lv.get("arr_act") else "Landed"
+    if left:
+        if flight:
+            headline = "Landed" if lv.get("arr_act") else ("In the air" if airborne else "Left the gate")
+        else:
+            headline = "Arrived" if lv.get("arr_act") else "On its way"
+    elif expected and expected <= now:
+        # The expected time has gone by and the source hasn't seen it leave: never a time already past as a forecast.
+        so_far = max(0, _mins(now - sched)) if sched else 0
+        if lv.get("source") == "ldb" and lv.get("dep_est") and not lv.get("unknown_delay"):
+            headline = "Should have left by now"  # the departure board can't say when a train has gone
+        elif so_far >= 5:
+            headline = f"No new time yet, {so_far} min late so far"
+        else:
+            headline = "On time so far" if reasons else ""
+    elif lv.get("unknown_delay"):
+        headline = "Delayed, no new time yet"
     elif delay and delay >= 5:
         cause = next((r["kind"] for r in reasons if r["tone"] in ("warn", "bad")), None)
-        why = {"inbound": "the plane is coming in late", "weather": "weather", "operator": "see the reason below",
-               "status": "no reason given"}.get(cause, "")
+        why = {"inbound": "the plane is coming in late", "aircraft": "the airline needs another plane", "weather": "weather",
+               "operator": "see the reason below", "status": "no reason given"}.get(cause, "")
         headline = f"Likely to leave about {_hhmm(expected, zone_d)}, {delay} min late" + (f": {why}" if why else "")
     elif reasons:
         headline = "On time so far"

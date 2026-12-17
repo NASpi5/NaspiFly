@@ -794,6 +794,7 @@ def _airborne_flight(client):
     tid = r.json()["id"]
     now = datetime.now(UTC)
     live.store(tid, {"source": "flightaware", "found": True, "status": "En Route", "dep_act": (now - timedelta(minutes=50)).isoformat(),
+                     "dep_off": (now - timedelta(minutes=40)).isoformat(),
                      "arr_est": (now + timedelta(minutes=110)).isoformat(), "fa_id": "RYR8346-1796-airline-0001"})
     return tid
 
@@ -1304,7 +1305,7 @@ def test_map_before_take_off_shows_the_incoming_plane(client, mock):
     m = client.get(f"/api/trips/{tid}/map").json()
     assert not m["airborne"] and m["position"] is None
     ip = m["inbound_position"]
-    assert ip["source"] == "adsb" and ip["lat"] == 47.1 and ip["alt_ft"] == 36000 and ip["heading"] == 315 and ip["speed_kt"] == 440
+    assert ip["source"] == "adsb.lol" and ip["lat"] == 47.1 and ip["alt_ft"] == 36000 and ip["heading"] == 315 and ip["speed_kt"] == 440
     assert m["inbound"]["ident"] == "FR8345" and m["inbound"]["from_code"] == "BRI"
     assert m["dep"]["code"] == "STN" and m["arr"]["code"] == "BRI" and m["aircraft"]["registration"] == "EI-DCL"
     assert mock.adsb_asked == ["/v2/reg/EI-DCL"]  # the registration only

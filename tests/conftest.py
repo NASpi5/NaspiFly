@@ -39,8 +39,11 @@ class Mock:
         self.hsp_fail = False
         self.tfl_offset_days = 0
         self.adsb = {"ac": [], "msg": "No error", "now": 0, "total": 0}
+        self.adsb_by_host: dict = {}  # host -> answer, for a plane one feed's receivers see and the other's don't
         self.adsb_asked: list[str] = []
         self.metar: list = []
+        self.down: set[str] = set()  # hosts that hang until the client gives up
+        self.fa_position_status = 200
         self.kit = self.kit_state()
         self.kit_down = False
         self.kit_patches: list[dict] = []
@@ -387,9 +390,13 @@ class Mock:
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request)
         host, path = request.url.host, request.url.path
+        if host in self.down:
+            raise httpx.ConnectTimeout("timed out", request=request)
         if host == "aeroapi.flightaware.com":
             assert request.headers.get("x-apikey") == "fa-test"
             if path.endswith("/position"):
+                if self.fa_position_status != 200:
+                    return httpx.Response(self.fa_position_status, text="Internal error")
                 return httpx.Response(200, json={"fa_flight_id": path.split("/")[-2], "last_position": {
                     "latitude": 46.2, "longitude": 8.9, "altitude": 370, "groundspeed": 452, "heading": 138,
                     "timestamp": "2026-12-03T10:00:00Z", "update_type": "A"}})
@@ -398,7 +405,7 @@ class Mock:
             return httpx.Response(200, json=self.fa_flights())
         if host in ("api.adsb.lol", "opendata.adsb.fi"):
             self.adsb_asked.append(path)
-            return httpx.Response(200, json=self.adsb)
+            return httpx.Response(200, json=self.adsb_by_host.get(host, self.adsb))
         if host == "aviationweather.gov":
             return httpx.Response(200, json=self.metar)
         if host == "aerodatabox.p.rapidapi.com":

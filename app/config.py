@@ -97,6 +97,9 @@ TRANSITOUS_CONTACT = env("TRANSITOUS_CONTACT")  # e.g. https://github.com/<you>/
 TRANSITOUS_MAX_PLANS_PER_DAY = env_number("TRANSITOUS_MAX_PLANS_PER_DAY", 150)
 
 
-def user_agent():
-    contact = TRANSITOUS_CONTACT or "self-hosted"
-    return f"{APP_NAME}/{VERSION} (+{contact})"
+def user_agent(contact: bool = True):
+    """The app's name and version, with TRANSITOUS_CONTACT for the providers that ask who is calling. Feeds that would
+    learn which plane you are on (ADS-B) or where you fly (airport weather) get the plain one: no name or address."""
+    if not contact:
+        return f"{APP_NAME}/{VERSION}"
+    return f"{APP_NAME}/{VERSION} (+{TRANSITOUS_CONTACT or 'self-hosted'})"

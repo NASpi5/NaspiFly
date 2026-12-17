@@ -408,10 +408,13 @@ async def _fa_position(fa_id: str) -> tuple[dict | None, str | None]:
     ck = f"fa-pos-{fa_id}"
     pos = db.cache_get(ck, max_age_s=180)
     if pos is not None:
+        if pos.get("_error"):
+            return None, pos["_error"]
         return (dict(pos, source="flightaware") if pos else None), None
     try:
         pos = await flightaware.position(fa_id)
     except ProviderError as exc:
+        db.cache_put(ck, {"_error": exc.message})  # tried again in 3 minutes, not by every map and pulse meanwhile
         return None, exc.message
     db.cache_put(ck, pos or {})
     return (dict(pos, source="flightaware") if pos else None), None
@@ -429,31 +432,43 @@ def _estimate(a: tuple, b: tuple, off, on) -> dict | None:
 
 async def _positions(trip: dict, lv: dict) -> dict:
     """Your plane now: in the air on your flight, or before take-off wherever it is (often flying in to collect
-    you). Free ADS-B first, FlightAware's paid position only while it is airborne, else an estimate."""
+    you). Every free ADS-B feed first, FlightAware's paid position only while it is airborne, else an estimate."""
     origin, dest = (trip["dep_lat"], trip["dep_lon"]), (trip["arr_lat"], trip["arr_lon"])
-    airborne = bool(lv.get("dep_act")) and not lv.get("arr_act") and not lv.get("cancelled")
+    left = bool(lv.get("dep_act")) and not lv.get("arr_act") and not lv.get("cancelled")
+    airborne = left and explain.took_off(lv)
+    before = not lv.get("dep_act") and not lv.get("arr_act") and not lv.get("cancelled")
     inb = lv.get("inbound") or {}
-    inbound_flying = bool(not lv.get("dep_act") and inb.get("dep_act") and not inb.get("arr_act")
-                          and not inb.get("cancelled"))
+    coming = before and explain.inbound_coming(trip, inb)
+    inbound_flying = coming and bool(inb.get("dep_act")) and not inb.get("arr_act")
     out: dict = {"plane": None, "inbound_plane": None, "error": None}
     reg = lv.get("registration")
-    if (airborne or not lv.get("arr_act")) and reg and adsb.configured():
+    if coming:
+        # Before take-off the map shows the flight bringing your plane: look for the aircraft that flight names
+        # (FlightAware may not have put one on yours yet, or it swapped them).
+        reg = inb.get("registration") or reg
+    elif before and inb:
+        # The flight that was to bring it isn't coming: its aircraft isn't yours. Only a different one, if named, is.
+        reg = reg if reg and inb.get("registration") and reg != inb["registration"] else None
+    if (left or before) and reg and adsb.configured():
         try:
             seen = await adsb.position(reg)
         except ProviderError as exc:
             seen, out["error"] = None, exc.message
         if seen:
-            if airborne:
-                out["plane"] = seen
-            elif not lv.get("dep_act"):
-                out["inbound_plane"] = seen  # before take-off the same aircraft is wherever it is now
-    if airborne and not out["plane"]:
-        if lv.get("fa_id") and flightaware.configured():
-            out["plane"], err = await _fa_position(lv["fa_id"])
-            out["error"] = out["error"] or err
-        if not out["plane"]:
-            out["plane"] = _estimate(origin, dest, parse_dt(lv.get("dep_off") or lv.get("dep_act")),
-                                     parse_dt(lv.get("arr_on_est") or lv.get("arr_est") or lv.get("arr_sched") or trip.get("sched_arr")))
+            out["plane" if left else "inbound_plane"] = seen
+    if left and not out["plane"]:
+        if airborne:
+            if lv.get("fa_id") and flightaware.configured():
+                out["plane"], err = await _fa_position(lv["fa_id"])
+                out["error"] = out["error"] or err
+            if not out["plane"]:
+                # Take-off, not pushback: with only the gate time, allow for the taxi as the phone does.
+                off = parse_dt(lv.get("dep_off")) or parse_dt(lv["dep_act"]) + timedelta(minutes=12)
+                out["plane"] = _estimate(origin, dest, off, parse_dt(lv.get("arr_on_est") or lv.get("arr_est")
+                                                                     or lv.get("arr_sched") or trip.get("sched_arr")))
+        else:  # off the gate but not in the air (taxiing, queueing, de-icing): still at the airport
+            out["plane"] = {"lat": origin[0], "lon": origin[1], "heading": livemap.bearing(origin, dest),
+                            "source": "estimate", "estimated": True, "on_ground": True}
     if inbound_flying and not out["inbound_plane"] and inb.get("from_lat") is not None:
         if inb.get("fa_id") and flightaware.configured():
             out["inbound_plane"], err = await _fa_position(inb["fa_id"])
@@ -478,7 +493,7 @@ async def trip_map(tid: int):
         return {"map": None}
     lv = live.get_cached(tid) or {}
     origin, dest = (trip["dep_lat"], trip["dep_lon"]), (trip["arr_lat"], trip["arr_lon"])
-    airborne = bool(lv.get("dep_act")) and not lv.get("arr_act") and not lv.get("cancelled")
+    airborne = bool(lv.get("dep_act")) and explain.took_off(lv) and not lv.get("arr_act") and not lv.get("cancelled")
     pos = await _positions(trip, lv) if lv.get("found") else {"plane": None, "inbound_plane": None, "error": None}
     plane_pos = pos["plane"]
     plane = (plane_pos["lat"], plane_pos["lon"]) if plane_pos else (dest if lv.get("arr_act") else None)
@@ -486,7 +501,7 @@ async def trip_map(tid: int):
     progress = 1.0 if lv.get("arr_act") else (min(1.0, haversine_km(*origin, *plane) / total) if plane_pos else 0.0)
     inb = lv.get("inbound") or {}
     inbound = None
-    if inb and not lv.get("dep_act") and inb.get("from_lat") is not None:
+    if not lv.get("dep_act") and not lv.get("cancelled") and explain.inbound_coming(trip, inb) and inb.get("from_lat") is not None:
         inbound = {k: inb.get(k) for k in ("ident", "status", "from_code", "from_city", "from_lat", "from_lon", "from_tz",
                                            "dep_sched", "dep_est", "dep_act", "dep_off", "arr_sched", "arr_est", "arr_act",
                                            "arr_on_est", "arr_delay_now", "dep_delay_now", "cancelled")}
