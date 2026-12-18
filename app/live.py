@@ -249,10 +249,13 @@ def diff_alerts(trip: dict, live: dict, state: dict, settings: dict,
         if connection:
             nxt = connection.get("code") or "your connection"
             to = connection.get("arr_city") or connection.get("arr_name") or connection.get("arr_code")
-            msg = f"Next: {nxt}{f' to {to}' if to else ''}, leaving {_hhmm(connection.get('sched_dep'), connection.get('dep_tz'))}."
-            if connection.get("self_transfer"):  # separate tickets: the bags come off here and go in again
-                msg += " It's a separate booking: collect your bags and check in again." + \
-                       (f" Baggage belt {live['baggage']}." if live.get("baggage") else "")
+            msg = f"Next: {nxt}{f' to {to}' if to else ''}, leaving {_leaving(connection, live.get('arr_act'))}."
+            if connection.get("self_transfer") is True:  # separate bookings, so nothing is carried through
+                if flight and connection.get("kind", "flight") == "flight":  # the bags come off here and go in again
+                    msg += " It's a separate booking: collect your bags and check in again." + \
+                           (f" Baggage belt {live['baggage']}." if live.get("baggage") else "")
+                else:
+                    msg += " It's a separate ticket."
             alerts.append({"title": f"🛬 {name} has arrived{(' ' + when) if when else ''}", "message": msg,
                            "priority": 3, "tags": ["airplane" if flight else "train"]})
         else:
@@ -266,6 +269,18 @@ def diff_alerts(trip: dict, live: dict, state: dict, settings: dict,
                                          for l in tix["links"][:2]]
         new["arrived"] = True
     return alerts, new
+
+
+def _leaving(connection: dict, landed_iso) -> str:
+    """'19:25', or 'tomorrow at 08:25' for a connection on the next day where you land."""
+    leaves, landed, zone = parse_dt(connection.get("sched_dep")), parse_dt(landed_iso), connection.get("dep_tz")
+    at = _hhmm(connection.get("sched_dep"), zone)
+    if not leaves or not landed:
+        return at
+    days = (leaves.astimezone(tz(zone)).date() - landed.astimezone(tz(zone)).date()).days
+    if days == 1:
+        return f"tomorrow at {at}"
+    return f"{leaves.astimezone(tz(zone)).strftime('%a %-d %b')} at {at}" if days > 1 else at
 
 
 def _hhmm(dt_iso, zone) -> str:

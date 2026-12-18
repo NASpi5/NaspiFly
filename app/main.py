@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -383,6 +383,31 @@ async def _after_save(trip_id: int) -> dict:
     return trip
 
 
+def _followers(tid: int) -> set[int]:
+    trip = db.get_trip(tid)
+    return {o["id"] for o in itinerary.followers(trip, db.list_trips())} if trip else set()
+
+
+async def _settle_leave(ids: set[int]) -> None:
+    """Legs whose connection may have changed with an edit: a time to leave home where one is now needed, none where
+    you'll already be at the airport or station."""
+    everything = db.list_trips()
+    for t in everything:
+        if t["id"] not in ids or parse_dt(t["sched_dep"]) <= now_utc():
+            continue
+        joined = bool(itinerary.connections(t, everything)["before"])
+        if joined != bool((t.get("options") or {}).get("leave")):
+            continue  # already right
+        try:
+            await asyncio.wait_for(reminders.compute_leave(t), timeout=20)
+        except asyncio.TimeoutError:
+            log.warning("no time to leave for trip %s: routing took over 20 s", t["id"])
+        except Exception:
+            log.exception("time to leave for trip %s", t["id"])
+        if t := db.get_trip(t["id"]):
+            reminders.sync_auto(t)
+
+
 def _trip(tid: int) -> dict:
     trip = db.get_trip(tid)
     if not trip:
@@ -405,7 +430,7 @@ def _trip_out(trip: dict, full: bool = False) -> dict:
         legs = itinerary.legs_of(trip, everything)
         out["booking_legs"] = [
             {k: t.get(k) for k in ("id", "kind", "code", "dep_code", "arr_code", "dep_name", "arr_name", "arr_city",
-                                   "sched_dep", "dep_tz", "sched_arr", "arr_tz")}
+                                   "sched_dep", "dep_tz", "sched_arr", "arr_tz", "dep_lat", "dep_lon", "arr_lat", "arr_lon")}
             for t in legs if t["id"] != trip["id"]]
         out["booking_issues"] = itinerary.issues(legs)
         out["connection"] = itinerary.connections(trip, everything)  # a separately booked connection counts too
@@ -635,10 +660,11 @@ def list_trips():
 
 
 @app.post("/api/trips")
-async def create_trip(body: TripIn):
+async def create_trip(body: TripIn, background: BackgroundTasks):
     trip = await _build_trip(body)
     tid = db.save_trip(trip)
     trip = await _after_save(tid)
+    background.add_task(_settle_leave, _followers(tid))  # a leg that now connects from this one
     return _trip_out(trip, full=True)
 
 
@@ -667,8 +693,9 @@ KIT_BAG = re.compile(r"^[a-z0-9]{1,16}$")
 
 
 @app.put("/api/trips/{tid}")
-async def update_trip(tid: int, body: TripPatch):
+async def update_trip(tid: int, body: TripPatch, background: BackgroundTasks):
     trip = _trip(tid)
+    was = _followers(tid)
     patch: dict = {}
     for f in ("booking_ref", "seat", "notes"):
         if getattr(body, f) is not None:
@@ -723,13 +750,17 @@ async def update_trip(tid: int, body: TripPatch):
     else:
         trip = db.get_trip(tid)
         reminders.sync_auto(trip)
+    if retime or "booking_ref" in patch:  # it may connect with other legs now, or no longer
+        background.add_task(_settle_leave, was | _followers(tid) | ({tid} if not retime else set()))
     return _trip_out(trip, full=True)
 
 
 @app.delete("/api/trips/{tid}")
-def delete_trip(tid: int):
+def delete_trip(tid: int, background: BackgroundTasks):
+    was = _followers(tid)
     archive.keep_deleted(tid)  # what you took stays in the archive
     db.delete_trip(tid)
+    background.add_task(_settle_leave, was)  # a leg that connected from this one: you now leave home for it
     return {"ok": True}
 
 
@@ -752,6 +783,19 @@ async def trip_live(tid: int, refresh: bool = False):
     return {"live": lv, "in_window": live.window(trip, lv=lv)[0], "explain": await _explain(trip, lv)}
 
 
+STAY_NEAR_KM = 100
+
+
+def _stays_here(trip: dict, onward: dict) -> bool:
+    """The stay saved on a leg you connect from is a night at the connection: near where you land, nearer than
+    where the next leg takes you."""
+    if trip.get("stay_lat") is None or trip.get("stay_lon") is None:
+        return False
+    here = haversine_km(trip["stay_lat"], trip["stay_lon"], trip.get("arr_lat"), trip.get("arr_lon"))
+    there = haversine_km(trip["stay_lat"], trip["stay_lon"], onward.get("arr_lat"), onward.get("arr_lon"))
+    return here < STAY_NEAR_KM and here < there
+
+
 @app.get("/api/trips/{tid}/routes")
 async def trip_routes(tid: int, refresh: bool = False):
     trip = _trip(tid)
@@ -769,9 +813,9 @@ async def trip_routes(tid: int, refresh: bool = False):
     conn = itinerary.connections(trip, db.list_trips())
     if conn["after"]:
         # You change planes (or trains) here: no ways into town, home or to the centre; only where you said you'd
-        # stay, for a night between the two.
+        # stay, for a night between the two (a stay near here, not the one where the journey ends).
         onward = {"from": trip.get("arr_name") or trip.get("arr_code"), "routes": [], "note": None}
-        if trip.get("stay_lat") is not None:
+        if _stays_here(trip, db.get_trip(conn["after"]["id"]) or {}):
             onward = await routing.ways_from_arrival(trip, refresh=refresh, live=live.get_cached(tid), only_stay=True)
         onward["connection"] = conn["after"]
     else:

@@ -56,18 +56,56 @@ def test_there_and_back_the_same_day_is_not_a_connection(client, mock):
     assert onward(client, there).get("connection") is None  # a day in Milan: the way into town is shown
 
 
+def leave(client, tid):
+    return (client.get(f"/api/trips/{tid}").json().get("options") or {}).get("leave")
+
+
 def test_separate_bookings_connect_only_on_a_short_change(client, mock):
+    home(client)
     day = future_day(9)
-    a = flight(client, day, "FR4194", "STN", "BGY", "07:00", "10:00", ref="AAA111")
-    b = flight(client, day, "FR4701", "BGY", "BRI", "12:00", "13:30", ref="BBB222")
+    # From Stansted on its own: a time to leave home for it.
+    b = flight(client, day, "FR812", "STN", "EDI", "14:00", "15:20", ref="BBB222")
+    assert leave(client, b) is not None
+    # Then the flight that gets you to Stansted 4 hours before, on another booking: you're there already.
+    a = flight(client, day, "FR1234", "BRI", "STN", "08:00", "10:00", ref="AAA111")
     on = onward(client, a)
-    assert on["routes"] == [] and on["connection"]["code"] == "FR4701" and on["connection"]["self_transfer"] is True
+    assert on["routes"] == [] and on["connection"]["code"] == "FR812" and on["connection"]["self_transfer"] is True
     assert client.get(f"/api/trips/{b}").json()["connection"]["before"]["self_transfer"] is True
-    assert client.get(f"/api/trips/{b}").json()["options"].get("leave") is None  # you're at the airport already
-    # The next day, on another booking: a separate trip, and Bergamo somewhere you go.
-    c = flight(client, future_day(20), "FR4194", "STN", "BGY", "07:00", "10:00", ref="CCC333")
-    flight(client, future_day(21), "FR4701", "BGY", "BRI", "08:00", "09:30", ref="DDD444")
+    assert leave(client, b) is None
+    # Without it, you leave home for FR812 again.
+    assert client.delete(f"/api/trips/{a}").status_code == 200
+    assert leave(client, b) is not None
+    # The next day, on another booking: a separate trip, and Stansted somewhere you go.
+    c = flight(client, future_day(20), "FR1234", "BRI", "STN", "08:00", "10:00", ref="CCC333")
+    flight(client, future_day(21), "FR812", "STN", "EDI", "07:00", "08:20", ref="DDD444")
     assert client.get(f"/api/trips/{c}").json()["connection"]["after"] is None
+
+
+def test_without_booking_references_it_may_or_may_not_be_one_booking(client, mock):
+    day = future_day(9)
+    a = flight(client, day, "FR4194", "STN", "BGY", "07:00", "10:00", ref=None)
+    flight(client, day, "FR4701", "BGY", "BRI", "12:00", "13:30", ref=None)
+    c = onward(client, a)["connection"]
+    assert c["code"] == "FR4701" and c["self_transfer"] is None  # not said to be a separate booking
+    alerts, _ = live.diff_alerts(TRIP, LANDED, {}, db.DEFAULT_SETTINGS, connection={**NEXT, "self_transfer": None})
+    assert "bags" not in alerts[-1]["message"] and "separate" not in alerts[-1]["message"]
+
+
+def test_a_round_trip_on_one_booking_is_left_alone(client, mock):
+    there = flight(client, future_day(10), "AZ201", "LCY", "LIN", "07:00", "09:50")
+    back = flight(client, future_day(13), "AZ202", "LIN", "LCY", "18:00", "19:00")
+    for tid in (there, back):
+        t = client.get(f"/api/trips/{tid}").json()
+        assert t["booking_issues"] == [] and t["connection"] == {"before": None, "after": None}, tid
+
+
+def test_back_to_another_airport_of_the_same_city_is_not_a_connection(client, mock):
+    day = future_day(11)
+    out = flight(client, day, "U2 3511", "LGW", "MXP", "07:00", "10:00")
+    flight(client, day, "U2 2276", "MXP", "LTN", "18:00", "19:00")
+    t = client.get(f"/api/trips/{out}").json()
+    assert t["connection"]["after"] is None and t["booking_issues"] == []
+    assert onward(client, out).get("connection") is None  # a day in Milan
 
 
 def test_a_night_between_flights_gets_the_way_to_where_you_stay(client, mock):
@@ -80,6 +118,17 @@ def test_a_night_between_flights_gets_the_way_to_where_you_stay(client, mock):
     assert on["connection"]["code"] == "AZ1639" and [r["kind"] for r in on["routes"]] == ["stay"]  # no centre, no home
 
 
+def test_the_stay_where_the_journey_ends_isnt_offered_at_the_connection(client, mock):
+    home(client)
+    day = future_day(15)
+    a = flight(client, day, "AZ227", "LCY", "LIN", "13:45", "16:35")
+    flight(client, day, "AZ1639", "LIN", "BRI", "19:25", "20:55")
+    r = client.put(f"/api/trips/{a}", json={"stay": {"name": "Hotel in Bari", "lat": 41.1258, "lon": 16.8666}})
+    assert r.status_code == 200, r.text
+    on = onward(client, a)
+    assert on["connection"]["code"] == "AZ1639" and on["routes"] == []
+
+
 def test_a_mis_dated_connection_is_still_flagged():
     legs = [
         {"id": 1, "kind": "flight", "code": "AZ201", "dep_code": "LCY", "arr_code": "LIN", "booking_ref": "K7XQ2D",
@@ -89,6 +138,28 @@ def test_a_mis_dated_connection_is_still_flagged():
     ]
     found = itinerary.issues(legs)
     assert [i["kind"] for i in found] == ["connection_day"] and found[0]["trip_id"] == 2 and found[0]["date"] == "2026-12-20"
+
+
+def test_a_long_way_round_saved_on_the_wrong_day_is_flagged_leg_by_leg():
+    """New York to Bari through Rome and Milan, the two Italian legs saved on the day you leave New York."""
+    def leg(i, code, dep, arr, leaves, lands, zone):
+        return {"id": i, "kind": "flight", "code": code, "dep_code": dep, "arr_code": arr, "booking_ref": "K7XQ2D",
+                "sched_dep": leaves, "sched_arr": lands, "dep_tz": zone}
+    legs = [leg(1, "AZ609", "JFK", "FCO", "2026-12-19T22:00:00Z", "2026-12-20T07:00:00Z", "America/New_York"),
+            leg(2, "AZ2010", "FCO", "LIN", "2026-12-19T09:00:00Z", "2026-12-19T10:10:00Z", "Europe/Rome"),
+            leg(3, "AZ1639", "LIN", "BRI", "2026-12-19T12:00:00Z", "2026-12-19T13:30:00Z", "Europe/Rome")]
+    found = itinerary.issues(legs)
+    assert [(i["kind"], i["trip_id"], i["date"]) for i in found] == [("connection_day", 2, "2026-12-20")]
+
+
+def test_italian_station_names_written_two_ways_still_connect():
+    def train(i, dep, arr, leaves, lands, ref):
+        return {"id": i, "kind": "it_rail", "code": str(9500 + i), "dep_name": dep, "arr_name": arr, "booking_ref": ref,
+                "sched_dep": leaves, "sched_arr": lands, "dep_tz": "Europe/Rome", "arr_tz": "Europe/Rome"}
+    a = train(1, "Roma Termini", "Milano C.le", "2026-12-20T08:00:00Z", "2026-12-20T11:00:00Z", "PNR1")
+    b = train(2, "Milano Centrale", "Torino P.ta Nuova", "2026-12-20T12:00:00Z", "2026-12-20T13:00:00Z", "PNR2")
+    c = itinerary.connections(a, [a, b])["after"]
+    assert c["id"] == 2 and c["self_transfer"] is True
 
 
 LANDED = {"found": True, "dep_act": "x", "arr_act": "2026-12-17T15:40:00Z", "arr_delay_now": 5, "baggage": "7"}
@@ -104,6 +175,20 @@ def test_landing_at_a_connection_names_the_next_flight():
     assert "actions" not in landed  # no tickets into Milan
     alerts, _ = live.diff_alerts(TRIP, LANDED, {}, db.DEFAULT_SETTINGS, connection={**NEXT, "self_transfer": True})
     assert "collect your bags" in alerts[-1]["message"] and "Baggage belt 7" in alerts[-1]["message"]
+    # The next morning: said so.
+    alerts, _ = live.diff_alerts(TRIP, LANDED, {}, db.DEFAULT_SETTINGS,
+                                 connection={**NEXT, "sched_dep": "2026-12-18T07:25:00Z"})
+    assert alerts[-1]["message"] == "Next: AZ1639 to Bari, leaving tomorrow at 08:25."
     # Where the journey ends, the way into town as before.
     alerts, _ = live.diff_alerts(TRIP, LANDED, {}, db.DEFAULT_SETTINGS)
     assert "ways home / to the centre" in alerts[-1]["message"]
+
+
+def test_a_separate_train_ticket_says_so_without_bags():
+    trip = {"id": 1, "kind": "it_rail", "code": "9580", "dep_name": "Roma Termini", "arr_name": "Milano Centrale",
+            "dep_tz": "Europe/Rome"}
+    nxt = {"id": 2, "kind": "it_rail", "code": "9711", "arr_city": "Turin", "sched_dep": "2026-12-17T16:00:00Z",
+           "dep_tz": "Europe/Rome", "self_transfer": True}
+    alerts, _ = live.diff_alerts(trip, {**LANDED, "baggage": None}, {}, db.DEFAULT_SETTINGS, connection=nxt)
+    msg = alerts[-1]["message"]
+    assert msg == "Next: 9711 to Turin, leaving 17:00. It's a separate ticket." and alerts[-1]["tags"] == ["train"]

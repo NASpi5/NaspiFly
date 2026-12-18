@@ -166,7 +166,7 @@ def fmt_delay_short(m) -> str:
 
 
 # Bump when the way the leave-by time is worked out changes, so times stored by older code are worked out again.
-LEAVE_VERSION = 2
+LEAVE_VERSION = 3  # 3: no time to leave for a leg you connect to, on any booking
 LEAVE_MAX_AGE = timedelta(days=3)  # timetables change (engineering works, Sunday service): check again
 
 

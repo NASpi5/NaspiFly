@@ -7,11 +7,13 @@ import re
 from datetime import datetime, timedelta
 
 from . import refdata
-from .util import parse_dt, tz
+from .providers import rfi
+from .util import haversine_km, parse_dt, tz
 
 MIN_CONNECT = timedelta(minutes=30)
 MAX_CONNECT = timedelta(hours=24)
-SELF_TRANSFER = timedelta(hours=6)  # on separate bookings only a short change counts as a connection
+SELF_TRANSFER = timedelta(hours=6)  # on separate (or unknown) bookings only a short change counts as a connection
+BACK_KM = 100  # landing this close to where you set off is going back, not onward
 
 
 def booking_key(ref: str | None) -> str:
@@ -30,7 +32,21 @@ def _end(t: dict, side: str) -> str:
     code = (t.get(f"{side}_code") or "").upper()
     if t.get("kind") == "flight" and code:
         return code
+    if t.get("kind") == "it_rail":  # 'Milano C.le' on one ticket is 'Milano Centrale' on the next
+        return rfi.norm(t.get(f"{side}_name")).lower()
     return re.sub(r"[^a-z0-9]+", " ", (t.get(f"{side}_name") or "").lower()).strip()
+
+
+def _km(t: dict, side: str, o: dict, oside: str) -> float:
+    return haversine_km(t.get(f"{side}_lat"), t.get(f"{side}_lon"), o.get(f"{oside}_lat"), o.get(f"{oside}_lon"))
+
+
+def goes_back(a: dict, b: dict) -> bool:
+    """b takes you back where a set off from: the return of a there-and-back (London to Milan and back to London,
+    even Gatwick out and Luton back), not a leg onward."""
+    if _end(b, "arr") == _end(a, "dep"):
+        return True
+    return _km(b, "arr", a, "dep") < min(BACK_KM, 0.5 * _km(a, "arr", a, "dep"))
 
 
 def _label(t: dict) -> str:
@@ -45,7 +61,7 @@ def _hhmm(dt: datetime, zone: str | None) -> str:
     return dt.astimezone(tz(zone)).strftime("%H:%M")
 
 
-def _brief(t: dict, minutes: float, self_transfer: bool) -> dict:
+def _brief(t: dict, minutes: float, self_transfer: bool | None) -> dict:
     keep = ("id", "kind", "code", "dep_code", "dep_name", "arr_code", "arr_name", "arr_city", "sched_dep", "sched_arr",
             "dep_tz", "arr_tz")
     return {**{k: t.get(k) for k in keep}, "minutes": round(minutes), "self_transfer": self_transfer}
@@ -56,13 +72,19 @@ def _same_booking(a: dict, b: dict) -> bool:
     return bool(ref) and ref == booking_key(b.get("booking_ref"))
 
 
+def _separate(a: dict, b: dict) -> bool | None:
+    """True when the two legs are on different bookings (bags and check-in again), None when a reference is missing."""
+    ra, rb = booking_key(a.get("booking_ref")), booking_key(b.get("booking_ref"))
+    return ra != rb if ra and rb else None
+
+
 def _gap(a: dict, b: dict) -> timedelta | None:
     """How long you wait between landing on a and leaving on b, if b is your connection from a: b leaves from where
-    a arrives, within a day on the same booking or 6 hours on separate ones. Going straight back where a came from
-    is the return of a there-and-back trip, not a connection."""
+    a arrives, within a day on the same booking or 6 hours otherwise. Going back where a came from is the return of a
+    there-and-back trip, not a connection."""
     a_arr, b_dep = parse_dt(a.get("sched_arr")), parse_dt(b.get("sched_dep"))
     here = _end(a, "arr")
-    if not a_arr or not b_dep or not here or here != _end(b, "dep") or _end(b, "arr") == _end(a, "dep"):
+    if not a_arr or not b_dep or not here or here != _end(b, "dep") or goes_back(a, b):
         return None
     gap = b_dep - a_arr
     return gap if timedelta(0) < gap <= (MAX_CONNECT if _same_booking(a, b) else SELF_TRANSFER) else None
@@ -83,9 +105,14 @@ def connections(trip: dict, trips: list[dict]) -> dict:
         if g is not None and (agap is None or g < agap):
             after, agap = o, g
     return {
-        "before": _brief(before, bgap.total_seconds() / 60, not _same_booking(before, trip)) if before else None,
-        "after": _brief(after, agap.total_seconds() / 60, not _same_booking(trip, after)) if after else None,
+        "before": _brief(before, bgap.total_seconds() / 60, _separate(before, trip)) if before else None,
+        "after": _brief(after, agap.total_seconds() / 60, _separate(trip, after)) if after else None,
     }
+
+
+def followers(trip: dict, trips: list[dict]) -> list[dict]:
+    """Every leg that could connect from this one: leaving from where it lands, soon after (see _gap)."""
+    return [o for o in trips if o["id"] != trip["id"] and _gap(trip, o) is not None]
 
 
 def _connection_day(leaves: datetime, lands: datetime, zone: str | None):
@@ -116,12 +143,11 @@ def issues(legs: list[dict]) -> list[dict]:
                     "action": {"label": f"Delete the {code} entry", "method": "DELETE", "trip_id": t["id"]}})
     for y in legs:
         y_dep, zone = parse_dt(y["sched_dep"]), y.get("dep_tz")
-        joined = connections(y, legs)
-        if joined["before"] or joined["after"]:
-            continue  # it already connects with a leg of this booking, so its day is right (a return isn't moved)
+        if connections(y, legs)["before"]:
+            continue  # it already follows a leg of this booking in time
         for x in legs:
-            if x["id"] == y["id"] or not x.get("sched_arr") or _end(x, "arr") != _end(y, "dep"):
-                continue
+            if x["id"] == y["id"] or not x.get("sched_arr") or _end(x, "arr") != _end(y, "dep") or goes_back(x, y):
+                continue  # not from where x lands, or the way back home after x: the return, not a connection
             x_arr = parse_dt(x["sched_arr"])
             if y_dep >= x_arr:
                 continue  # leaves after x gets there: a connection, or a later part of the trip

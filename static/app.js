@@ -260,13 +260,25 @@ async function fillPhotos(trips) {
   }
 }
 
-/* The time between two legs: a connection, or the days you spend there. */
+/* b takes you back where a set off from (London to Milan and back, even Gatwick out and Luton back): the return
+   of a there-and-back, not a connection. The server's itinerary.goes_back. */
+function goesBack(a, b) {
+  const end = (t, s) => (t.kind === "flight" && t[`${s}_code`] ? String(t[`${s}_code`]).toUpperCase()
+    : String(t[`${s}_name`] || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim());
+  if (end(b, "arr") === end(a, "dep")) return true;
+  const at = (t, s) => t[`${s}_lat`] != null && t[`${s}_lon`] != null;
+  if (!at(b, "arr") || !at(a, "dep")) return false;
+  const out = at(a, "arr") ? km(a.arr_lat, a.arr_lon, a.dep_lat, a.dep_lon) : Infinity;
+  return km(b.arr_lat, b.arr_lon, a.dep_lat, a.dep_lon) < Math.min(100, 0.5 * out);
+}
+
+/* The time between two legs: a connection, or the time you spend there. */
 function stopover(a, b) {
   if (!a.sched_arr) return "";
   const min = (new Date(b.sched_dep) - new Date(a.sched_arr)) / 60000;
   if (min <= 0) return "";
   const where = a.arr_city || shortName(a.arr_name) || a.arr_code || "";
-  if (min <= 24 * 60) return `${dur(min)} connection${where ? ` in ${where}` : ""}`;
+  if (min <= 24 * 60) return `${dur(min)}${goesBack(a, b) ? "" : " connection"}${where ? ` in ${where}` : ""}`;
   const days = Math.round(min / 1440);
   return `${days} ${days === 1 ? "day" : "days"}${where ? ` in ${where}` : ""}`;
 }
@@ -1290,7 +1302,12 @@ function renderLeave(d, t) {
   if (!el) return;
   if (t.state === "past" || new Date(t.sched_dep) < new Date()) { el.innerHTML = ""; return; }
   const before = t.connection && t.connection.before;
-  if (before) { el.innerHTML = ""; return; }  // you're already there: the itinerary shows the connection
+  if (before) {  // you're already there: on the same booking the itinerary shows the connection, otherwise it's said here
+    el.innerHTML = before.self_transfer === false ? "" : `<div class="getthere"><div><b>You'll already be here</b>
+      <span>You arrive on <a href="#/trip/${Number(before.id)}">${esc(before.code || "your earlier leg")}</a> at
+      ${fTime(before.sched_arr, before.arr_tz)}, ${esc(dur(before.minutes))} before this leaves.</span></div></div>`;
+    return;
+  }
   const where = dep ? (t.kind === "flight" ? shortName(dep.name) || dep.name : dep.name) : "";
   const maps = dep ? `<a class="maplink" href="${esc(mapsLink(dep.lat, dep.lon))}" ${OUT}>${ic("map", "sm")} Directions to ${esc(where)}</a>` : "";
   if (!leave || !leave.at) {
@@ -1322,14 +1339,14 @@ function renderRoutes(d, t) {
   const c = on.connection;
   // A connection: no ways into town here, only at the end of the journey. On the same booking the itinerary at the
   // top already shows it; one booked separately (or a night's stay in between) is said here.
-  if (c && !c.self_transfer && !(on.routes || []).length) { el.hidden = true; return; }
+  if (c && c.self_transfer === false && !(on.routes || []).length) { el.hidden = true; return; }
   el.hidden = false;
   let body = "";
   if (c) {
     const to = c.arr_city || c.arr_name || c.arr_code;
     body += `<div class="panel"><p style="margin:0">You change here to <a href="#/trip/${Number(c.id)}">${esc(c.code || "your connection")}</a>${to ? ` to ${esc(to)}` : ""},
       leaving ${esc(c.dep_code || c.dep_name || "")} at ${fTime(c.sched_dep, c.dep_tz)} (${esc(dur(c.minutes))} after you ${t.kind === "flight" ? "land" : "arrive"}).
-      ${c.self_transfer ? (t.kind === "flight" ? "It's a separate booking: collect your bags, check in again and go back through security." : "It's a separate ticket.") : ""}
+      ${c.self_transfer !== true ? "" : t.kind === "flight" && c.kind === "flight" ? "It's a separate booking: collect your bags, check in again and go back through security." : "It's a separate ticket."}
       Ways into town are shown for where the journey ends.</p></div>`;
   }
   if (on.note) body += `<div class="panel"><p class="note" style="margin:0">${esc(on.note)}</p></div>`;
