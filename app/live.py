@@ -195,8 +195,11 @@ async def _poll_it(trip: dict) -> dict:
     return await italy.live_status(trip, get_cached(trip["id"]))
 
 
-def diff_alerts(trip: dict, live: dict, state: dict, settings: dict) -> tuple[list[dict], dict]:
-    """Compare the new live status with what we last told you; return alerts to send and the new state."""
+def diff_alerts(trip: dict, live: dict, state: dict, settings: dict,
+                connection: dict | None = None) -> tuple[list[dict], dict]:
+    """Compare the new live status with what we last told you; return alerts to send and the new state.
+    connection: the leg you change to after this one (itinerary.connections), so landing says that, not the way
+    into town."""
     alerts: list[dict] = []
     if not live.get("found"):
         return alerts, state
@@ -243,10 +246,20 @@ def diff_alerts(trip: dict, live: dict, state: dict, settings: dict) -> tuple[li
         d = live.get("arr_delay_now")
         when = "on time" if d is not None and abs(d) < 5 else (f"{int(round(d))} min late" if d and d > 0 else
                                                                (f"{int(round(-d))} min early" if d else ""))
-        alerts.append({"title": f"🛬 {name} has arrived{(' ' + when) if when else ''}",
-                       "message": "Tap for ways home / to the centre." + (f" Baggage belt {live['baggage']}." if live.get("baggage") else ""),
-                       "priority": 3, "tags": ["house"]})
-        if flight:
+        if connection:
+            nxt = connection.get("code") or "your connection"
+            to = connection.get("arr_city") or connection.get("arr_name") or connection.get("arr_code")
+            msg = f"Next: {nxt}{f' to {to}' if to else ''}, leaving {_hhmm(connection.get('sched_dep'), connection.get('dep_tz'))}."
+            if connection.get("self_transfer"):  # separate tickets: the bags come off here and go in again
+                msg += " It's a separate booking: collect your bags and check in again." + \
+                       (f" Baggage belt {live['baggage']}." if live.get("baggage") else "")
+            alerts.append({"title": f"🛬 {name} has arrived{(' ' + when) if when else ''}", "message": msg,
+                           "priority": 3, "tags": ["airplane" if flight else "train"]})
+        else:
+            alerts.append({"title": f"🛬 {name} has arrived{(' ' + when) if when else ''}",
+                           "message": "Tap for ways home / to the centre." + (f" Baggage belt {live['baggage']}." if live.get("baggage") else ""),
+                           "priority": 3, "tags": ["house"]})
+        if flight and not connection:
             tix = tickets.for_trip(trip)
             if tix and tix["source"] == "known":
                 alerts[-1]["actions"] = [{"action": "view", "label": l["name"][:40], "url": l["url"]}

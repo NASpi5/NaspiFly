@@ -183,7 +183,9 @@ async def city_centre(city: str | None, near: tuple[float, float]) -> dict | Non
     return None
 
 
-async def ways_from_arrival(trip: dict, refresh: bool = False, live: dict | None = None) -> dict:
+async def ways_from_arrival(trip: dict, refresh: bool = False, live: dict | None = None, only_stay: bool = False) -> dict:
+    """Ways from where you arrive to where you're staying, home and (after a flight) the city centre. only_stay: at a
+    connection, where only a night's stay between the two legs is worth a route."""
     if trip.get("arr_lat") is None:
         return {"from": trip.get("arr_name"), "routes": [], "note": "Arrival location unknown."}
     arrival = {"name": trip.get("arr_name") or trip.get("arr_code"), "lat": trip["arr_lat"], "lon": trip["arr_lon"]}
@@ -195,7 +197,7 @@ async def ways_from_arrival(trip: dict, refresh: bool = False, live: dict | None
     if trip.get("stay_lat") is not None:
         targets.append(("stay", trip.get("stay_name") or "Where you're staying",
                         {"name": trip.get("stay_name"), "lat": trip["stay_lat"], "lon": trip["stay_lon"], "private": True}))
-    home = nearest_place(arrival["lat"], arrival["lon"])
+    home = None if only_stay else nearest_place(arrival["lat"], arrival["lon"])
     # Skip "home" when the trip takes you away from it (e.g. the train out to the airport).
     if home and trip.get("dep_lat") is not None and \
             haversine_km(trip["dep_lat"], trip["dep_lon"], home["lat"], home["lon"]) < \
@@ -203,7 +205,7 @@ async def ways_from_arrival(trip: dict, refresh: bool = False, live: dict | None
         home = None
     if home:
         targets.append(("home", home["name"], {"name": home["name"], "lat": home["lat"], "lon": home["lon"], "private": True}))
-    if trip["kind"] == "flight":
+    if trip["kind"] == "flight" and not only_stay:
         centre = await city_centre(trip.get("arr_city"), (arrival["lat"], arrival["lon"]))
         if centre and haversine_km(arrival["lat"], arrival["lon"], centre["lat"], centre["lon"]) > 2:
             targets.append(("centre", centre["name"], centre))

@@ -186,7 +186,7 @@ async def compute_leave(trip: dict, refresh: bool = False) -> dict | None:
     """Route from your nearest saved place to the departure point and store the leave-by time on the trip."""
     settings = db.get_settings()
     buffer = settings["airport_buffer_min"] if trip["kind"] == "flight" else settings["station_buffer_min"]
-    if itinerary.connections(trip, itinerary.legs_of(trip, db.list_trips()))["before"]:
+    if itinerary.connections(trip, db.list_trips())["before"]:
         trip["options"] = db.merge_options(trip["id"], {"leave": None})  # you're already there: it's a connection
         return None
     g = await routing.getting_there(trip, buffer, refresh=refresh)

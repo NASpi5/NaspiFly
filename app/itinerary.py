@@ -11,6 +11,7 @@ from .util import parse_dt, tz
 
 MIN_CONNECT = timedelta(minutes=30)
 MAX_CONNECT = timedelta(hours=24)
+SELF_TRANSFER = timedelta(hours=6)  # on separate bookings only a short change counts as a connection
 
 
 def booking_key(ref: str | None) -> str:
@@ -44,30 +45,46 @@ def _hhmm(dt: datetime, zone: str | None) -> str:
     return dt.astimezone(tz(zone)).strftime("%H:%M")
 
 
-def _brief(t: dict, minutes: float) -> dict:
+def _brief(t: dict, minutes: float, self_transfer: bool) -> dict:
     keep = ("id", "kind", "code", "dep_code", "dep_name", "arr_code", "arr_name", "arr_city", "sched_dep", "sched_arr",
             "dep_tz", "arr_tz")
-    return {**{k: t.get(k) for k in keep}, "minutes": round(minutes)}
+    return {**{k: t.get(k) for k in keep}, "minutes": round(minutes), "self_transfer": self_transfer}
 
 
-def connections(trip: dict, legs: list[dict]) -> dict:
-    """The leg you arrive on just before this one, and the one you leave on just after it: same booking, same
-    airport or station, within a day."""
-    dep, arr = parse_dt(trip["sched_dep"]), parse_dt(trip.get("sched_arr"))
+def _same_booking(a: dict, b: dict) -> bool:
+    ref = booking_key(a.get("booking_ref"))
+    return bool(ref) and ref == booking_key(b.get("booking_ref"))
+
+
+def _gap(a: dict, b: dict) -> timedelta | None:
+    """How long you wait between landing on a and leaving on b, if b is your connection from a: b leaves from where
+    a arrives, within a day on the same booking or 6 hours on separate ones. Going straight back where a came from
+    is the return of a there-and-back trip, not a connection."""
+    a_arr, b_dep = parse_dt(a.get("sched_arr")), parse_dt(b.get("sched_dep"))
+    here = _end(a, "arr")
+    if not a_arr or not b_dep or not here or here != _end(b, "dep") or _end(b, "arr") == _end(a, "dep"):
+        return None
+    gap = b_dep - a_arr
+    return gap if timedelta(0) < gap <= (MAX_CONNECT if _same_booking(a, b) else SELF_TRANSFER) else None
+
+
+def connections(trip: dict, trips: list[dict]) -> dict:
+    """The leg you arrive on just before this one, and the one you leave on just after it, among your trips: the
+    same airport or station, soon after (see _gap). Only the last leg's arrival is where you're going."""
     before = after = None
-    for o in legs:
+    bgap = agap = None
+    for o in trips:
         if o["id"] == trip["id"]:
             continue
-        o_dep, o_arr = parse_dt(o["sched_dep"]), parse_dt(o.get("sched_arr"))
-        if o_arr and _end(o, "arr") == _end(trip, "dep") and timedelta(0) < dep - o_arr <= MAX_CONNECT:
-            if before is None or o_arr > parse_dt(before["sched_arr"]):
-                before = o
-        if arr and o_dep and _end(o, "dep") == _end(trip, "arr") and timedelta(0) < o_dep - arr <= MAX_CONNECT:
-            if after is None or o_dep < parse_dt(after["sched_dep"]):
-                after = o
+        g = _gap(o, trip)
+        if g is not None and (bgap is None or g < bgap):
+            before, bgap = o, g
+        g = _gap(trip, o)
+        if g is not None and (agap is None or g < agap):
+            after, agap = o, g
     return {
-        "before": _brief(before, (dep - parse_dt(before["sched_arr"])).total_seconds() / 60) if before else None,
-        "after": _brief(after, (parse_dt(after["sched_dep"]) - arr).total_seconds() / 60) if after else None,
+        "before": _brief(before, bgap.total_seconds() / 60, not _same_booking(before, trip)) if before else None,
+        "after": _brief(after, agap.total_seconds() / 60, not _same_booking(trip, after)) if after else None,
     }
 
 
@@ -99,6 +116,9 @@ def issues(legs: list[dict]) -> list[dict]:
                     "action": {"label": f"Delete the {code} entry", "method": "DELETE", "trip_id": t["id"]}})
     for y in legs:
         y_dep, zone = parse_dt(y["sched_dep"]), y.get("dep_tz")
+        joined = connections(y, legs)
+        if joined["before"] or joined["after"]:
+            continue  # it already connects with a leg of this booking, so its day is right (a return isn't moved)
         for x in legs:
             if x["id"] == y["id"] or not x.get("sched_arr") or _end(x, "arr") != _end(y, "dep"):
                 continue

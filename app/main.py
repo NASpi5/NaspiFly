@@ -401,13 +401,14 @@ def _trip_out(trip: dict, full: bool = False) -> dict:
     out["photo"] = photos.cached_for_trip(trip)
     out["track_url"] = track_url(trip, out["live"])
     if full:
-        legs = itinerary.legs_of(trip, db.list_trips())
+        everything = db.list_trips()
+        legs = itinerary.legs_of(trip, everything)
         out["booking_legs"] = [
             {k: t.get(k) for k in ("id", "kind", "code", "dep_code", "arr_code", "dep_name", "arr_name", "arr_city",
                                    "sched_dep", "dep_tz", "sched_arr", "arr_tz")}
             for t in legs if t["id"] != trip["id"]]
         out["booking_issues"] = itinerary.issues(legs)
-        out["connection"] = itinerary.connections(trip, legs)
+        out["connection"] = itinerary.connections(trip, everything)  # a separately booked connection counts too
         out["reminders"] = db.rows("SELECT * FROM reminders WHERE trip_id=? ORDER BY due", (trip["id"],))
         for r in out["reminders"]:
             if r["auto"]:
@@ -765,10 +766,14 @@ async def trip_routes(tid: int, refresh: bool = False):
             log.warning("no time to leave for trip %s: routing took over 20 s", tid)
         trip = db.get_trip(tid)
         reminders.sync_auto(trip)
-    conn = itinerary.connections(trip, itinerary.legs_of(trip, db.list_trips()))
+    conn = itinerary.connections(trip, db.list_trips())
     if conn["after"]:
-        onward = {"from": trip.get("arr_name") or trip.get("arr_code"), "routes": [], "note": None,
-                  "connection": conn["after"]}
+        # You change planes (or trains) here: no ways into town, home or to the centre; only where you said you'd
+        # stay, for a night between the two.
+        onward = {"from": trip.get("arr_name") or trip.get("arr_code"), "routes": [], "note": None}
+        if trip.get("stay_lat") is not None:
+            onward = await routing.ways_from_arrival(trip, refresh=refresh, live=live.get_cached(tid), only_stay=True)
+        onward["connection"] = conn["after"]
     else:
         onward = await routing.ways_from_arrival(trip, refresh=refresh, live=live.get_cached(tid))
     # Where to head for at the start: the airport's own station or stop (not its runway reference point), or the station.

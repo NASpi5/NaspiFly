@@ -1319,8 +1319,19 @@ function renderRoutes(d, t) {
   renderLeave(d, t);
   const el = $("#c-routes");
   const on = d.onward;
-  if (on.connection) { el.hidden = true; return; }  // the itinerary at the top already shows the connection
+  const c = on.connection;
+  // A connection: no ways into town here, only at the end of the journey. On the same booking the itinerary at the
+  // top already shows it; one booked separately (or a night's stay in between) is said here.
+  if (c && !c.self_transfer && !(on.routes || []).length) { el.hidden = true; return; }
+  el.hidden = false;
   let body = "";
+  if (c) {
+    const to = c.arr_city || c.arr_name || c.arr_code;
+    body += `<div class="panel"><p style="margin:0">You change here to <a href="#/trip/${Number(c.id)}">${esc(c.code || "your connection")}</a>${to ? ` to ${esc(to)}` : ""},
+      leaving ${esc(c.dep_code || c.dep_name || "")} at ${fTime(c.sched_dep, c.dep_tz)} (${esc(dur(c.minutes))} after you ${t.kind === "flight" ? "land" : "arrive"}).
+      ${c.self_transfer ? (t.kind === "flight" ? "It's a separate booking: collect your bags, check in again and go back through security." : "It's a separate ticket.") : ""}
+      Ways into town are shown for where the journey ends.</p></div>`;
+  }
   if (on.note) body += `<div class="panel"><p class="note" style="margin:0">${esc(on.note)}</p></div>`;
   for (const r of on.routes || []) {
     let h = `<h3>${esc(r.label)}<span class="km">${esc(r.km)} km</span></h3>`;
@@ -1349,7 +1360,7 @@ function renderRoutes(d, t) {
   if ((on.routes || []).some((r) => r.provider === "tfl")) attr.push("Powered by TfL Open Data");
   if ((on.routes || []).some((r) => r.provider === "transitous")) attr.push(`Routing by <a href="https://transitous.org/sources/" target="_blank" rel="noopener noreferrer">Transitous and its data sources</a>, © OpenStreetMap contributors`);
   const sum = (on.routes || []).map((r) => (r.options || [])[0] ? `${r.label} ${dur(r.options[0].minutes)}` : "").filter(Boolean).join(", ")
-    || on.note || "No routes yet";
+    || (c ? `Change to ${c.code || "your connection"}` : "") || on.note || "No routes yet";
   el.innerHTML = fold(onwardTitle(t), sum, `${lead}${body || `<div class="panel"><p class="muted" style="margin:0">No routes yet.</p></div>`}
     ${attr.length ? `<p class="attrib">${attr.join(". ")}.</p>` : ""}`);
 }

@@ -101,11 +101,11 @@ async def poll_live(now=None, force_trip: int | None = None) -> None:
                        {"found": False, "status": "Live data unavailable", "error": exc.message})
             continue
         state = live.alert_state(trip["id"])
-        alerts, new_state = live.diff_alerts(trip, status, state, settings)
+        onward = itinerary.connections(trip, db.list_trips())["after"]  # the leg you change to, if any
+        alerts, new_state = live.diff_alerts(trip, status, state, settings, connection=onward)
         if not settings.get("live_alerts", True) or (trip.get("options") or {}).get("live_alerts") is False:
             alerts = []
-        if any(a.get("actions") for a in alerts) and \
-                itinerary.connections(trip, itinerary.legs_of(trip, db.list_trips()))["after"]:
+        if onward:
             alerts = [{k: v for k, v in a.items() if k != "actions"} for a in alerts]  # you change planes: no tickets
         try:
             for a in alerts:
