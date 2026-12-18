@@ -260,25 +260,15 @@ async function fillPhotos(trips) {
   }
 }
 
-/* b takes you back where a set off from (London to Milan and back, even Gatwick out and Luton back): the return
-   of a there-and-back, not a connection. The server's itinerary.goes_back. */
-function goesBack(a, b) {
-  const end = (t, s) => (t.kind === "flight" && t[`${s}_code`] ? String(t[`${s}_code`]).toUpperCase()
-    : String(t[`${s}_name`] || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim());
-  if (end(b, "arr") === end(a, "dep")) return true;
-  const at = (t, s) => t[`${s}_lat`] != null && t[`${s}_lon`] != null;
-  if (!at(b, "arr") || !at(a, "dep")) return false;
-  const out = at(a, "arr") ? km(a.arr_lat, a.arr_lon, a.dep_lat, a.dep_lon) : Infinity;
-  return km(b.arr_lat, b.arr_lon, a.dep_lat, a.dep_lon) < Math.min(100, 0.5 * out);
-}
-
 /* The time between two legs: a connection, or the time you spend there. */
 function stopover(a, b) {
   if (!a.sched_arr) return "";
   const min = (new Date(b.sched_dep) - new Date(a.sched_arr)) / 60000;
   if (min <= 0) return "";
   const where = a.arr_city || shortName(a.arr_name) || a.arr_code || "";
-  if (min <= 24 * 60) return `${dur(min)}${goesBack(a, b) ? "" : " connection"}${where ? ` in ${where}` : ""}`;
+  // "connection" only where the server says b connects from a (not the way back of a there-and-back)
+  if (b.connects_from === a.id) return `${dur(min)} connection${where ? ` in ${where}` : ""}`;
+  if (min <= 24 * 60) return `${dur(min)}${where ? ` in ${where}` : ""}`;
   const days = Math.round(min / 1440);
   return `${days} ${days === 1 ? "day" : "days"}${where ? ` in ${where}` : ""}`;
 }

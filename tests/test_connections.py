@@ -108,6 +108,44 @@ def test_back_to_another_airport_of_the_same_city_is_not_a_connection(client, mo
     assert onward(client, out).get("connection") is None  # a day in Milan
 
 
+def issues_of(client, ids):
+    return {tid: client.get(f"/api/trips/{tid}").json()["booking_issues"] for tid in ids}
+
+
+def test_round_trips_that_dont_mirror_each_other_are_left_alone(client, mock):
+    """Never "move" a flight out to the day after you're home, however the way back goes."""
+    out, back = future_day(10), future_day(24)
+    # Through Milan on the way out, through Rome on the way back.
+    ids = [flight(client, out, "AZ227", "LCY", "LIN", "13:45", "16:35", ref="AAA111"),
+           flight(client, out, "AZ1639", "LIN", "BRI", "19:25", "20:55", ref="AAA111"),
+           flight(client, back, "AZ1606", "BRI", "FCO", "10:00", "11:05", ref="AAA111"),
+           flight(client, back, "AZ208", "FCO", "LCY", "13:00", "14:40", ref="AAA111")]
+    # Straight there, back through Milan.
+    ids += [flight(client, out, "FR1234", "STN", "BRI", "06:30", "10:15", ref="BBB222"),
+            flight(client, back, "AZ1648", "BRI", "LIN", "11:50", "13:20", ref="BBB222"),
+            flight(client, back, "AZ238", "LIN", "STN", "15:50", "16:40", ref="BBB222")]
+    # Open jaw: into Milan, home from Rome.
+    ids += [flight(client, out, "U2 3511", "LGW", "MXP", "07:00", "10:00", ref="CCC333"),
+            flight(client, back, "U2 2228", "FCO", "LGW", "18:00", "20:00", ref="CCC333")]
+    assert all(v == [] for v in issues_of(client, ids).values()), issues_of(client, ids)
+
+
+def test_out_through_a_hub_and_straight_back_is_a_stay_not_a_connection(client, mock):
+    home(client)
+    a = flight(client, future_day(10), "LH901", "LHR", "FRA", "07:00", "09:45")
+    b = flight(client, future_day(10), "LH284", "FRA", "BLQ", "11:00", "12:20")
+    c = flight(client, future_day(11), "BA543", "BLQ", "LHR", "09:00", "10:30")
+    conn = client.get(f"/api/trips/{b}").json()["connection"]
+    assert conn["before"]["id"] == a and conn["after"] is None  # BLQ to LHR is the way home, not onward
+    assert client.get(f"/api/trips/{c}").json()["connection"]["before"] is None
+    assert onward(client, b).get("connection") is None  # a night in Bologna: its ways into town
+    # What the itinerary is told: Frankfurt is a connection, Bologna isn't.
+    joined = {t["id"]: t["connects_from"] for t in client.get("/api/trips").json()["trips"]}
+    assert joined == {a: None, b: a, c: None}
+    legs = {l["id"]: l["connects_from"] for l in client.get(f"/api/trips/{a}").json()["booking_legs"]}
+    assert legs == {b: a, c: None}
+
+
 def test_a_night_between_flights_gets_the_way_to_where_you_stay(client, mock):
     home(client)
     a = flight(client, future_day(15), "AZ227", "LCY", "LIN", "13:45", "16:35")

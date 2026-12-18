@@ -41,12 +41,32 @@ def _km(t: dict, side: str, o: dict, oside: str) -> float:
     return haversine_km(t.get(f"{side}_lat"), t.get(f"{side}_lon"), o.get(f"{oside}_lat"), o.get(f"{oside}_lon"))
 
 
-def goes_back(a: dict, b: dict) -> bool:
-    """b takes you back where a set off from: the return of a there-and-back (London to Milan and back to London,
-    even Gatwick out and Luton back), not a leg onward."""
-    if _end(b, "arr") == _end(a, "dep"):
+def _back_to(first: dict, a: dict, b: dict) -> bool:
+    """b lands back where first set off from, a's leg or the first leg of a's journey (London to Milan and back to
+    London, even Gatwick out and Luton back)."""
+    if _end(b, "arr") == _end(first, "dep"):
         return True
-    return _km(b, "arr", a, "dep") < min(BACK_KM, 0.5 * _km(a, "arr", a, "dep"))
+    return _km(b, "arr", first, "dep") < min(BACK_KM, 0.5 * _km(a, "arr", first, "dep"))
+
+
+def _first(t: dict, trips: list[dict]) -> dict:
+    """The leg t's journey began with: back through the legs it connects from."""
+    seen = {t["id"]}
+    while True:
+        prev = [(g, o) for o in trips if o["id"] not in seen and (g := _hop(o, t)) is not None and not _back_to(o, o, t)]
+        if not prev:
+            return t
+        t = min(prev, key=lambda p: p[0])[1]
+        seen.add(t["id"])
+
+
+def goes_back(a: dict, b: dict, trips: list[dict] | None = None) -> bool:
+    """b takes you back where a's journey set off from: the return of a there-and-back, not a leg onward. With trips,
+    the journey is a with the legs it connects from (out through Frankfurt to Bologna, then straight back)."""
+    if _back_to(a, a, b):
+        return True
+    first = _first(a, trips) if trips else a
+    return first is not a and _back_to(first, a, b)
 
 
 def _label(t: dict) -> str:
@@ -78,16 +98,24 @@ def _separate(a: dict, b: dict) -> bool | None:
     return ra != rb if ra and rb else None
 
 
-def _gap(a: dict, b: dict) -> timedelta | None:
-    """How long you wait between landing on a and leaving on b, if b is your connection from a: b leaves from where
-    a arrives, within a day on the same booking or 6 hours otherwise. Going back where a came from is the return of a
-    there-and-back trip, not a connection."""
-    a_arr, b_dep = parse_dt(a.get("sched_arr")), parse_dt(b.get("sched_dep"))
+def _hop(a: dict, b: dict) -> timedelta | None:
+    """How long you wait between landing on a and leaving on b, if b leaves from where a arrives soon after: within a
+    day on the same booking, 6 hours otherwise."""
     here = _end(a, "arr")
-    if not a_arr or not b_dep or not here or here != _end(b, "dep") or goes_back(a, b):
+    if not here or here != _end(b, "dep"):
+        return None
+    a_arr, b_dep = parse_dt(a.get("sched_arr")), parse_dt(b.get("sched_dep"))
+    if not a_arr or not b_dep:
         return None
     gap = b_dep - a_arr
     return gap if timedelta(0) < gap <= (MAX_CONNECT if _same_booking(a, b) else SELF_TRANSFER) else None
+
+
+def _gap(a: dict, b: dict, trips: list[dict] | None = None) -> timedelta | None:
+    """The wait between a and b if b is your connection from a (see _hop). Going back where the journey came from
+    is the return of a there-and-back trip, not a connection."""
+    gap = _hop(a, b)
+    return None if gap is None or goes_back(a, b, trips) else gap
 
 
 def connections(trip: dict, trips: list[dict]) -> dict:
@@ -98,10 +126,10 @@ def connections(trip: dict, trips: list[dict]) -> dict:
     for o in trips:
         if o["id"] == trip["id"]:
             continue
-        g = _gap(o, trip)
+        g = _gap(o, trip, trips)
         if g is not None and (bgap is None or g < bgap):
             before, bgap = o, g
-        g = _gap(trip, o)
+        g = _gap(trip, o, trips)
         if g is not None and (agap is None or g < agap):
             after, agap = o, g
     return {
@@ -112,7 +140,47 @@ def connections(trip: dict, trips: list[dict]) -> dict:
 
 def followers(trip: dict, trips: list[dict]) -> list[dict]:
     """Every leg that could connect from this one: leaving from where it lands, soon after (see _gap)."""
-    return [o for o in trips if o["id"] != trip["id"] and _gap(trip, o) is not None]
+    return [o for o in trips if o["id"] != trip["id"] and _gap(trip, o, trips) is not None]
+
+
+def connected_from(trips: list[dict]) -> dict[int, int]:
+    """For every leg that has one, the id of the leg it connects from (connections' before), for a whole list."""
+    leaving: dict[str, list[dict]] = {}
+    for t in trips:
+        leaving.setdefault(_end(t, "dep"), []).append(t)
+    best: dict[int, tuple[timedelta, int]] = {}
+    for a in trips:
+        for b in leaving.get(_end(a, "arr")) or ():
+            if b["id"] == a["id"]:
+                continue
+            g = _gap(a, b, trips)
+            if g is not None and (b["id"] not in best or g < best[b["id"]][0]):
+                best[b["id"]] = (g, a["id"])
+    return {k: v[1] for k, v in best.items()}
+
+
+def _last(t: dict, legs: list[dict]) -> dict:
+    """The leg t's journey ends with: on through the legs that connect from it."""
+    seen = {t["id"]}
+    while True:
+        nxt = [(g, o) for o in legs if o["id"] not in seen and (g := _gap(t, o, legs)) is not None]
+        if not nxt:
+            return t
+        t = min(nxt, key=lambda p: p[0])[1]
+        seen.add(t["id"])
+
+
+def _out_and_back(x: dict, y: dict, legs: list[dict]) -> bool:
+    """x lands where y leaves, after it: is y's journey the way out and x's the way back? Yes when y's journey ends
+    near where x's began, nearer than either is to where y leaves (out to Milan, back from Milan or from Rome),
+    whatever the changes on the way. A connection saved on the wrong day carries on away from where x set off."""
+    end, first = _last(y, legs), _first(x, legs)
+    if _end(end, "arr") == _end(first, "dep"):
+        return True
+    apart = _km(end, "arr", first, "dep")
+    hub = min(_km(y, "dep", end, "arr"), _km(x, "arr", end, "arr"),
+              _km(y, "dep", first, "dep"), _km(x, "arr", first, "dep"))
+    return apart < hub
 
 
 def _connection_day(leaves: datetime, lands: datetime, zone: str | None):
@@ -146,11 +214,13 @@ def issues(legs: list[dict]) -> list[dict]:
         if connections(y, legs)["before"]:
             continue  # it already follows a leg of this booking in time
         for x in legs:
-            if x["id"] == y["id"] or not x.get("sched_arr") or _end(x, "arr") != _end(y, "dep") or goes_back(x, y):
-                continue  # not from where x lands, or the way back home after x: the return, not a connection
+            if x["id"] == y["id"] or not x.get("sched_arr") or _end(x, "arr") != _end(y, "dep"):
+                continue
             x_arr = parse_dt(x["sched_arr"])
             if y_dep >= x_arr:
                 continue  # leaves after x gets there: a connection, or a later part of the trip
+            if _out_and_back(x, y, legs):
+                continue  # y is on the way out, x on the way back: a return, not a connection
             day = _connection_day(y_dep, x_arr, zone)
             if not day:
                 continue

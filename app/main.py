@@ -428,12 +428,14 @@ def _trip_out(trip: dict, full: bool = False) -> dict:
     if full:
         everything = db.list_trips()
         legs = itinerary.legs_of(trip, everything)
+        joined = itinerary.connected_from(everything) if len(legs) > 1 else {}
         out["booking_legs"] = [
-            {k: t.get(k) for k in ("id", "kind", "code", "dep_code", "arr_code", "dep_name", "arr_name", "arr_city",
-                                   "sched_dep", "dep_tz", "sched_arr", "arr_tz", "dep_lat", "dep_lon", "arr_lat", "arr_lon")}
+            {**{k: t.get(k) for k in ("id", "kind", "code", "dep_code", "arr_code", "dep_name", "arr_name", "arr_city",
+                                      "sched_dep", "dep_tz", "sched_arr", "arr_tz")}, "connects_from": joined.get(t["id"])}
             for t in legs if t["id"] != trip["id"]]
         out["booking_issues"] = itinerary.issues(legs)
         out["connection"] = itinerary.connections(trip, everything)  # a separately booked connection counts too
+        out["connects_from"] = (out["connection"]["before"] or {}).get("id")
         out["reminders"] = db.rows("SELECT * FROM reminders WHERE trip_id=? ORDER BY due", (trip["id"],))
         for r in out["reminders"]:
             if r["auto"]:
@@ -656,7 +658,9 @@ def photo_file(name: str):
 
 @app.get("/api/trips")
 def list_trips():
-    return {"trips": [_trip_out(t) for t in db.list_trips()]}
+    trips = db.list_trips()
+    joined = itinerary.connected_from(trips)  # the itinerary says "connection" only where there is one
+    return {"trips": [{**_trip_out(t), "connects_from": joined.get(t["id"])} for t in trips]}
 
 
 @app.post("/api/trips")
