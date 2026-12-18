@@ -173,9 +173,12 @@ LEAVE_MAX_AGE = timedelta(days=3)  # timetables change (engineering works, Sunda
 def leave_stale(trip: dict, now=None) -> bool:
     """A stored leave-by time that older code or an old timetable worked out, for a trip still to come."""
     now = now or now_utc()
-    leave = (trip.get("options") or {}).get("leave")
-    if not leave or parse_dt(trip["sched_dep"]) <= now:
+    options = trip.get("options") or {}
+    leave = options.get("leave")
+    if parse_dt(trip["sched_dep"]) <= now:
         return False
+    if not leave:  # none: worked out by older code (a leg it took for a connection), or not worked out yet
+        return options.get("leave_v") != LEAVE_VERSION
     if leave.get("v") != LEAVE_VERSION or leave.get("for_date") != trip.get("local_date"):
         return True
     done = parse_dt(leave.get("computed_at"))
@@ -186,13 +189,14 @@ async def compute_leave(trip: dict, refresh: bool = False) -> dict | None:
     """Route from your nearest saved place to the departure point and store the leave-by time on the trip."""
     settings = db.get_settings()
     buffer = settings["airport_buffer_min"] if trip["kind"] == "flight" else settings["station_buffer_min"]
-    if itinerary.connections(trip, db.list_trips())["before"]:
-        trip["options"] = db.merge_options(trip["id"], {"leave": None})  # you're already there: it's a connection
+    if itinerary.connections(trip, db.list_trips())["before"]:  # you're already there: it's a connection
+        trip["options"] = db.merge_options(trip["id"], {"leave": None, "leave_v": LEAVE_VERSION})
         return None
     g = await routing.getting_there(trip, buffer, refresh=refresh)
     if not g or not g.get("best"):
         if g and g.get("error"):
             log.warning("no time to leave for trip %s: %s", trip["id"], g["error"])
+        trip["options"] = db.merge_options(trip["id"], {"leave_v": LEAVE_VERSION})  # tried: no way from a saved place
         return None
     best = g["best"]
     legs = [l for l in best.get("legs") or [] if l.get("mode") != "walk"]
@@ -202,5 +206,5 @@ async def compute_leave(trip: dict, refresh: bool = False) -> dict | None:
              "provider": g.get("provider"), "buffer_min": buffer, "estimated": bool(best.get("estimated")),
              "computed_at": iso(now_utc()), "for_date": trip.get("local_date"), "v": LEAVE_VERSION,
              "arrive": best.get("end"), "target_arrival": g.get("target_arrival"), "to": trip.get("dep_name")}
-    trip["options"] = db.merge_options(trip["id"], {"leave": leave})
+    trip["options"] = db.merge_options(trip["id"], {"leave": leave, "leave_v": LEAVE_VERSION})
     return leave

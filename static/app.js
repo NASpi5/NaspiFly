@@ -825,7 +825,7 @@ function bindIssues(t) {
         if (a.method === "DELETE" && a.trip_id === t.id) location.hash = "#/"; else route();
       } catch (e) { toast(e.message); b.disabled = false; }
     };
-    if (a.method === "DELETE") twoTap(b, "Tap again to delete", fix); else b.addEventListener("click", fix);
+    twoTap(b, a.method === "DELETE" ? "Tap again to delete" : "Tap again to move", fix);
   });
 }
 

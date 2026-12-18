@@ -751,7 +751,7 @@ async def update_trip(tid: int, body: TripPatch, background: BackgroundTasks):
         patch.update({"local_date": day, "sched_dep": iso(sched_dep)})
         if sched_arr:
             patch["sched_arr"] = iso(sched_arr)
-        db.merge_options(tid, {"leave": None, "it": None})  # stop times and the run's id were that day's
+        db.merge_options(tid, {"leave": None, "leave_v": None, "it": None})  # stop times and the run's id were that day's
     if patch:
         db.save_trip(patch, tid)
     if retime:

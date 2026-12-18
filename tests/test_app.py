@@ -152,7 +152,8 @@ def test_hourly_job_leaves_no_empty_leave_record(client, mock):
     db.merge_options(tid, {"leave": {"recomputed": "2026-12-01"}, "verdict": "ok"})
     db.merge_options(other, {"leave": {"at": "2026-12-01T03:20:00Z", "recomputed": "2026-12-01"}})
     db.connect().executescript(db.SCHEMA[1])
-    assert db.get_trip(tid)["options"] == {"leave_checked": db.get_trip(tid)["local_date"], "verdict": "ok"}
+    assert db.get_trip(tid)["options"] == {"leave_checked": db.get_trip(tid)["local_date"], "verdict": "ok",
+                                           "leave_v": reminders.LEAVE_VERSION}  # tried, with nothing to store
     assert db.get_trip(other)["options"]["leave"]["at"] == "2026-12-01T03:20:00Z"
 
 

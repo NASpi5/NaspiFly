@@ -182,6 +182,33 @@ def test_a_day_trip_straight_after_landing_home_is_still_a_day_trip(client, mock
     assert onward(client, out).get("connection") is None  # ways into Edinburgh
 
 
+def test_no_move_offered_for_the_way_out_of_a_trip(client, mock):
+    """The flight out of a round trip or an open jaw is never moved to the day you get home, however short the gap
+    between landing home and its clock time."""
+    out, back = future_day(10), future_day(24)
+    ids = [flight(client, out, "U2 3511", "LGW", "MXP", "17:00", "20:00", ref="AAA111"),  # into Milan, home from Rome
+           flight(client, back, "U2 2228", "FCO", "LGW", "12:00", "14:00", ref="AAA111"),
+           flight(client, out, "FR1234", "STN", "BRI", "17:30", "21:15", ref="BBB222"),  # straight there, back via Milan
+           flight(client, back, "AZ1648", "BRI", "LIN", "11:50", "13:20", ref="BBB222"),
+           flight(client, back, "AZ238", "LIN", "STN", "15:50", "16:40", ref="BBB222")]
+    assert all(v == [] for v in issues_of(client, ids).values()), issues_of(client, ids)
+
+
+def test_a_quick_change_between_two_islands_is_a_connection(client, mock):
+    a = flight(client, future_day(10), "NT101", "ACE", "LPA", "07:00", "07:45")
+    b = flight(client, future_day(10), "NT202", "LPA", "FUE", "09:30", "10:05")
+    assert onward(client, a)["connection"]["id"] == b
+
+
+def test_where_you_went_is_the_farthest_visit_not_the_night_at_a_hub(client, mock):
+    """A day in Bologna, then a night in Munich on the way home: Bologna is where you went, Munich a change."""
+    a = flight(client, future_day(10), "BA542", "LHR", "BLQ", "07:00", "10:20")
+    b = flight(client, future_day(10), "LH1735", "BLQ", "MUC", "17:00", "18:05")
+    c = flight(client, future_day(11), "LH2470", "MUC", "LHR", "07:00", "08:00")
+    assert onward(client, a).get("connection") is None
+    assert onward(client, b)["connection"]["id"] == c
+
+
 def test_island_hopping_saved_a_day_early_is_flagged(client, mock):
     """A dog-leg through Athens is still a connection: the second leg saved the day before gets the fix."""
     x = flight(client, future_day(10), "A3 7101", "HER", "ATH", "07:00", "07:50")
@@ -283,3 +310,11 @@ def test_a_separate_train_ticket_says_so_without_bags():
     alerts, _ = live.diff_alerts(trip, {**LANDED, "baggage": None}, {}, db.DEFAULT_SETTINGS, connection=nxt)
     msg = alerts[-1]["message"]
     assert msg == "Next: 9711 to Turin, leaving 17:00. It's a separate ticket." and alerts[-1]["tags"] == ["train"]
+
+
+def test_a_leg_left_without_a_time_to_leave_by_older_code_is_worked_out_again():
+    from app import reminders
+    later = (datetime.now(UTC) + timedelta(days=5)).isoformat()
+    trip = {"id": 1, "sched_dep": later, "local_date": later[:10], "options": {}}
+    assert reminders.leave_stale(trip)  # none stored, and never tried by this version
+    assert not reminders.leave_stale({**trip, "options": {"leave_v": reminders.LEAVE_VERSION}})
