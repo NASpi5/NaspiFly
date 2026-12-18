@@ -266,8 +266,10 @@ function stopover(a, b) {
   const min = (new Date(b.sched_dep) - new Date(a.sched_arr)) / 60000;
   if (min <= 0) return "";
   const where = a.arr_city || shortName(a.arr_name) || a.arr_code || "";
-  // "connection" only where the server says b connects from a (not the way back of a there-and-back)
-  if (b.connects_from === a.id) return `${dur(min)} connection${where ? ` in ${where}` : ""}`;
+  // "connection" only where the server says b connects from a (not the way back of a there-and-back); a trip saved
+  // offline by an older version doesn't say, so a day or less reads as before
+  const joined = b.connects_from === undefined ? min <= 24 * 60 : b.connects_from === a.id;
+  if (joined) return `${dur(min)} connection${where ? ` in ${where}` : ""}`;
   if (min <= 24 * 60) return `${dur(min)}${where ? ` in ${where}` : ""}`;
   const days = Math.round(min / 1440);
   return `${days} ${days === 1 ? "day" : "days"}${where ? ` in ${where}` : ""}`;

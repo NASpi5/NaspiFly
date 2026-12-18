@@ -383,19 +383,25 @@ async def _after_save(trip_id: int) -> dict:
     return trip
 
 
-def _followers(tid: int) -> set[int]:
-    trip = db.get_trip(tid)
-    return {o["id"] for o in itinerary.followers(trip, db.list_trips())} if trip else set()
+def _joined() -> dict[int, int]:
+    return itinerary.connected_from(db.list_trips())
+
+
+def _rejoined(was: dict[int, int]) -> set[int]:
+    """The legs whose connection changed since `was` (an edit): each now connects from another leg, or no longer."""
+    now = _joined()
+    return {i for i in was.keys() | now.keys() if was.get(i) != now.get(i)}
 
 
 async def _settle_leave(ids: set[int]) -> None:
     """Legs whose connection may have changed with an edit: a time to leave home where one is now needed, none where
     you'll already be at the airport or station."""
     everything = db.list_trips()
+    links = itinerary.Links(everything)
     for t in everything:
         if t["id"] not in ids or parse_dt(t["sched_dep"]) <= now_utc():
             continue
-        joined = bool(itinerary.connections(t, everything)["before"])
+        joined = t["id"] in links.prev
         if joined != bool((t.get("options") or {}).get("leave")):
             continue  # already right
         try:
@@ -428,13 +434,13 @@ def _trip_out(trip: dict, full: bool = False) -> dict:
     if full:
         everything = db.list_trips()
         legs = itinerary.legs_of(trip, everything)
-        joined = itinerary.connected_from(everything) if len(legs) > 1 else {}
+        links = itinerary.Links(everything)
         out["booking_legs"] = [
             {**{k: t.get(k) for k in ("id", "kind", "code", "dep_code", "arr_code", "dep_name", "arr_name", "arr_city",
-                                      "sched_dep", "dep_tz", "sched_arr", "arr_tz")}, "connects_from": joined.get(t["id"])}
+                                      "sched_dep", "dep_tz", "sched_arr", "arr_tz")}, "connects_from": links.prev.get(t["id"])}
             for t in legs if t["id"] != trip["id"]]
         out["booking_issues"] = itinerary.issues(legs)
-        out["connection"] = itinerary.connections(trip, everything)  # a separately booked connection counts too
+        out["connection"] = links.connections(trip)  # a separately booked connection counts too
         out["connects_from"] = (out["connection"]["before"] or {}).get("id")
         out["reminders"] = db.rows("SELECT * FROM reminders WHERE trip_id=? ORDER BY due", (trip["id"],))
         for r in out["reminders"]:
@@ -666,9 +672,10 @@ def list_trips():
 @app.post("/api/trips")
 async def create_trip(body: TripIn, background: BackgroundTasks):
     trip = await _build_trip(body)
+    was = _joined()
     tid = db.save_trip(trip)
     trip = await _after_save(tid)
-    background.add_task(_settle_leave, _followers(tid))  # a leg that now connects from this one
+    background.add_task(_settle_leave, _rejoined(was) - {tid})  # a leg that now connects from this one
     return _trip_out(trip, full=True)
 
 
@@ -699,7 +706,7 @@ KIT_BAG = re.compile(r"^[a-z0-9]{1,16}$")
 @app.put("/api/trips/{tid}")
 async def update_trip(tid: int, body: TripPatch, background: BackgroundTasks):
     trip = _trip(tid)
-    was = _followers(tid)
+    was = _joined()
     patch: dict = {}
     for f in ("booking_ref", "seat", "notes"):
         if getattr(body, f) is not None:
@@ -755,16 +762,16 @@ async def update_trip(tid: int, body: TripPatch, background: BackgroundTasks):
         trip = db.get_trip(tid)
         reminders.sync_auto(trip)
     if retime or "booking_ref" in patch:  # it may connect with other legs now, or no longer
-        background.add_task(_settle_leave, was | _followers(tid) | ({tid} if not retime else set()))
+        background.add_task(_settle_leave, _rejoined(was) - ({tid} if retime else set()))
     return _trip_out(trip, full=True)
 
 
 @app.delete("/api/trips/{tid}")
 def delete_trip(tid: int, background: BackgroundTasks):
-    was = _followers(tid)
+    was = _joined()
     archive.keep_deleted(tid)  # what you took stays in the archive
     db.delete_trip(tid)
-    background.add_task(_settle_leave, was)  # a leg that connected from this one: you now leave home for it
+    background.add_task(_settle_leave, _rejoined(was))  # a leg that connected from this one: you now leave home for it
     return {"ok": True}
 
 

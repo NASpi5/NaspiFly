@@ -144,6 +144,50 @@ def test_out_through_a_hub_and_straight_back_is_a_stay_not_a_connection(client, 
     assert joined == {a: None, b: a, c: None}
     legs = {l["id"]: l["connects_from"] for l in client.get(f"/api/trips/{a}").json()["booking_legs"]}
     assert legs == {b: a, c: None}
+    assert all(v == [] for v in issues_of(client, (a, b, c)).values())  # and nothing to move
+
+
+def test_one_night_there_and_a_change_on_the_way_home(client, mock):
+    """Through Milan to Bari, a night there, home through Rome: Bari is where you went, Milan and Rome are changes."""
+    home(client)
+    a = flight(client, future_day(10), "AZ227", "LCY", "LIN", "13:45", "16:35")
+    b = flight(client, future_day(10), "AZ1639", "LIN", "BRI", "19:25", "20:55")
+    c = flight(client, future_day(11), "AZ1606", "BRI", "FCO", "10:00", "11:05")
+    d = flight(client, future_day(11), "AZ208", "FCO", "LCY", "13:00", "14:40")
+    on = onward(client, b)
+    assert "connection" not in on and "centre" in [r["kind"] for r in on["routes"]]  # the way into Bari
+    assert onward(client, c)["connection"]["code"] == "AZ208" and onward(client, a)["connection"]["code"] == "AZ1639"
+    joined = {t["id"]: t["connects_from"] for t in client.get("/api/trips").json()["trips"]}
+    assert joined == {a: None, b: a, c: None, d: c}
+    assert all(v == [] for v in issues_of(client, (a, b, c, d)).values())
+
+
+def test_a_change_on_the_way_back_after_a_short_stay_is_kept(client, mock):
+    a = flight(client, future_day(10), "BA542", "LHR", "BLQ", "07:00", "10:20")
+    b = flight(client, future_day(11), "LH287", "BLQ", "FRA", "06:00", "07:30")
+    c = flight(client, future_day(11), "LH900", "FRA", "LHR", "08:30", "09:10")
+    conn = client.get(f"/api/trips/{b}").json()["connection"]
+    assert conn["before"] is None and conn["after"]["id"] == c  # Bologna is the stay, Frankfurt the change
+    assert onward(client, a).get("connection") is None
+
+
+def test_a_day_trip_straight_after_landing_home_is_still_a_day_trip(client, mock):
+    """Home from Rome, then out to Edinburgh and back the same day on another booking: Edinburgh is a stay."""
+    day = future_day(12)
+    flight(client, day, "AZ208", "FCO", "LCY", "07:00", "08:40", ref="AAA111")
+    out = flight(client, day, "BA8700", "LCY", "EDI", "11:00", "12:25", ref="BBB222")
+    back = flight(client, day, "BA8707", "EDI", "LCY", "17:00", "18:25", ref="BBB222")
+    assert client.get(f"/api/trips/{out}").json()["connection"]["after"] is None
+    assert client.get(f"/api/trips/{back}").json()["connection"]["before"] is None
+    assert onward(client, out).get("connection") is None  # ways into Edinburgh
+
+
+def test_island_hopping_saved_a_day_early_is_flagged(client, mock):
+    """A dog-leg through Athens is still a connection: the second leg saved the day before gets the fix."""
+    x = flight(client, future_day(10), "A3 7101", "HER", "ATH", "07:00", "07:50")
+    y = flight(client, future_day(9), "A3 7356", "ATH", "JTR", "10:00", "10:45")
+    found = client.get(f"/api/trips/{x}").json()["booking_issues"]
+    assert [(i["kind"], i["trip_id"], i["date"]) for i in found] == [("connection_day", y, future_day(10))]
 
 
 def test_a_night_between_flights_gets_the_way_to_where_you_stay(client, mock):
@@ -188,6 +232,15 @@ def test_a_long_way_round_saved_on_the_wrong_day_is_flagged_leg_by_leg():
             leg(3, "AZ1639", "LIN", "BRI", "2026-12-19T12:00:00Z", "2026-12-19T13:30:00Z", "Europe/Rome")]
     found = itinerary.issues(legs)
     assert [(i["kind"], i["trip_id"], i["date"]) for i in found] == [("connection_day", 2, "2026-12-20")]
+
+
+def test_an_open_jaw_by_train_without_coordinates_is_left_alone():
+    def train(i, dep, arr, leaves, lands):
+        return {"id": i, "kind": "it_rail", "code": str(9500 + i), "dep_name": dep, "arr_name": arr, "booking_ref": "PNR1",
+                "sched_dep": leaves, "sched_arr": lands, "dep_tz": "Europe/Rome", "arr_tz": "Europe/Rome"}
+    legs = [train(1, "Milano Centrale", "Firenze S.M.N.", "2026-12-20T07:00:00Z", "2026-12-20T09:00:00Z"),
+            train(2, "Roma Termini", "Milano C.le", "2026-12-24T08:00:00Z", "2026-12-24T11:00:00Z")]
+    assert itinerary.issues(legs) == []
 
 
 def test_italian_station_names_written_two_ways_still_connect():
