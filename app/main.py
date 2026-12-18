@@ -439,7 +439,7 @@ def _trip_out(trip: dict, full: bool = False) -> dict:
             {**{k: t.get(k) for k in ("id", "kind", "code", "dep_code", "arr_code", "dep_name", "arr_name", "arr_city",
                                       "sched_dep", "dep_tz", "sched_arr", "arr_tz")}, "connects_from": links.prev.get(t["id"])}
             for t in legs if t["id"] != trip["id"]]
-        out["booking_issues"] = itinerary.issues(legs)
+        out["booking_issues"] = itinerary.issues(legs, routing.places())
         out["connection"] = links.connections(trip)  # a separately booked connection counts too
         out["connects_from"] = (out["connection"]["before"] or {}).get("id")
         out["reminders"] = db.rows("SELECT * FROM reminders WHERE trip_id=? ORDER BY due", (trip["id"],))

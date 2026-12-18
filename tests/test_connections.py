@@ -200,13 +200,32 @@ def test_a_quick_change_between_two_islands_is_a_connection(client, mock):
     assert onward(client, a)["connection"]["id"] == b
 
 
-def test_where_you_went_is_the_farthest_visit_not_the_night_at_a_hub(client, mock):
-    """A day in Bologna, then a night in Munich on the way home: Bologna is where you went, Munich a change."""
+def test_a_day_visit_and_a_night_on_the_way_home_are_both_stays(client, mock):
+    """A day in Bologna, then a night in Munich on the way home: ways into town at both."""
     a = flight(client, future_day(10), "BA542", "LHR", "BLQ", "07:00", "10:20")
     b = flight(client, future_day(10), "LH1735", "BLQ", "MUC", "17:00", "18:05")
-    c = flight(client, future_day(11), "LH2470", "MUC", "LHR", "07:00", "08:00")
-    assert onward(client, a).get("connection") is None
-    assert onward(client, b)["connection"]["id"] == c
+    flight(client, future_day(11), "LH2470", "MUC", "LHR", "07:00", "08:00")
+    assert onward(client, a).get("connection") is None and onward(client, b).get("connection") is None
+
+
+def test_a_long_layover_on_the_way_out_is_still_a_change(client, mock):
+    """4h30 in Rome on the way to a night in Turin, home to another London airport: Rome is a change."""
+    a = flight(client, future_day(10), "BA548", "LHR", "FCO", "07:00", "10:30")
+    b = flight(client, future_day(10), "AZ1415", "FCO", "TRN", "15:00", "16:10")
+    flight(client, future_day(11), "U2 8516", "TRN", "LGW", "12:00", "13:00")
+    assert onward(client, a)["connection"]["id"] == b and onward(client, b).get("connection") is None
+
+
+def test_the_last_leg_home_saved_a_day_early_is_flagged(client, mock):
+    """Bologna for the day, Munich, then home: the flight home typed for the day before gets the fix (Munich is no
+    home of yours), while the same shape through your home airport would be the way out of a trip."""
+    home(client)
+    a = flight(client, future_day(10), "BA542", "LHR", "BLQ", "07:00", "10:20")
+    b = flight(client, future_day(10), "LH1735", "BLQ", "MUC", "17:00", "18:05")
+    c = flight(client, future_day(9), "LH2474", "MUC", "LHR", "20:00", "21:00")
+    found = client.get(f"/api/trips/{a}").json()["booking_issues"]
+    assert [(i["kind"], i["trip_id"], i["date"]) for i in found] == [("connection_day", c, future_day(10))], found
+    assert b
 
 
 def test_island_hopping_saved_a_day_early_is_flagged(client, mock):
@@ -318,3 +337,26 @@ def test_a_leg_left_without_a_time_to_leave_by_older_code_is_worked_out_again():
     trip = {"id": 1, "sched_dep": later, "local_date": later[:10], "options": {}}
     assert reminders.leave_stale(trip)  # none stored, and never tried by this version
     assert not reminders.leave_stale({**trip, "options": {"leave_v": reminders.LEAVE_VERSION}})
+
+
+def test_a_train_day_trip_back_to_another_station_of_the_city():
+    """Paddington to Oxford for a 3-hour meeting, back to Marylebone: Oxford is where you went."""
+    def train(i, dep, arr, leaves, lands, d, a):
+        return {"id": i, "kind": "uk_rail", "dep_name": dep, "arr_name": arr, "sched_dep": leaves, "sched_arr": lands,
+                "dep_lat": d[0], "dep_lon": d[1], "arr_lat": a[0], "arr_lon": a[1]}
+    pad, oxf, myb = (51.5165, -0.1767), (51.7535, -1.2700), (51.5225, -0.1631)
+    a = train(1, "London Paddington", "Oxford", "2026-12-20T09:00:00Z", "2026-12-20T10:00:00Z", pad, oxf)
+    b = train(2, "Oxford", "London Marylebone", "2026-12-20T13:00:00Z", "2026-12-20T14:05:00Z", oxf, myb)
+    assert itinerary.connections(a, [a, b])["after"] is None
+
+
+def test_another_city_of_the_same_name_is_not_home():
+    """London to London, Ontario, through Toronto: Toronto is a change."""
+    def leg(i, dep, arr, leaves, lands, d, a, dc, ac):
+        return {"id": i, "kind": "flight", "dep_code": dep, "arr_code": arr, "booking_ref": "K7XQ2D", "sched_dep": leaves,
+                "sched_arr": lands, "dep_lat": d[0], "dep_lon": d[1], "arr_lat": a[0], "arr_lon": a[1],
+                "dep_city": dc[0], "dep_country": dc[1], "arr_city": ac[0], "arr_country": ac[1]}
+    lhr, yyz, yxu = (51.4700, -0.4543), (43.6777, -79.6248), (43.0356, -81.1539)
+    a = leg(1, "LHR", "YYZ", "2026-12-20T10:00:00Z", "2026-12-20T18:00:00Z", lhr, yyz, ("London", "GB"), ("Toronto", "CA"))
+    b = leg(2, "YYZ", "YXU", "2026-12-20T21:00:00Z", "2026-12-20T21:50:00Z", yyz, yxu, ("Toronto", "CA"), ("London", "CA"))
+    assert itinerary.connections(a, [a, b])["after"]["id"] == 2

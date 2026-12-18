@@ -21,7 +21,10 @@ MIN_CONNECT = timedelta(minutes=30)
 MAX_CONNECT = timedelta(hours=24)
 SELF_TRANSFER = timedelta(hours=6)  # on separate (or unknown) bookings only a short change counts as a connection
 BACK_KM = 100  # landing this close to where you set off, after a visit, is going back, not onward
-LONG_STOP = timedelta(hours=4)  # a stop this long is a visit, not only a change
+SAME_PLACE_KM = 15  # another station or airport this close is the same place (Paddington out, Marylebone back)
+CITY_KM = 150  # the same city name this close is the same city (not London, Ontario)
+HOME_KM = 100  # an airport or station this close to one of your saved places is where you live
+VISIT = timedelta(hours=5)  # a stop this long on a short round trip is a visit, not only a change
 INF = float("inf")
 
 
@@ -59,6 +62,8 @@ class _Leg:
     arr_at: tuple
     dep_city: str
     arr_city: str
+    dep_country: str
+    arr_country: str
 
 
 def _leg(t: dict) -> _Leg | None:
@@ -66,9 +71,10 @@ def _leg(t: dict) -> _Leg | None:
     if not leaves:
         return None
     city = lambda side: (t.get(f"{side}_city") or "").strip().lower()
+    country = lambda side: (t.get(f"{side}_country") or "").strip().upper()
     return _Leg(t["id"], t, _end(t, "dep"), _end(t, "arr"), leaves, parse_dt(t.get("sched_arr")),
                 booking_key(t.get("booking_ref")), (t.get("dep_lat"), t.get("dep_lon")), (t.get("arr_lat"), t.get("arr_lon")),
-                city("dep"), city("arr"))
+                city("dep"), city("arr"), country("dep"), country("arr"))
 
 
 def _km(p: tuple, q: tuple) -> float:
@@ -85,30 +91,36 @@ def _stop(chain: list[_Leg], i: int) -> timedelta:
 
 
 def _back_at(chain: list[_Leg], k: int, e: int) -> bool:
-    """chain[e] lands back where chain[k] set off from: the same airport or station, the same city (out from Gatwick,
-    back to Luton), or nearby after a visit on the way (a quick change between two islands is a connection)."""
+    """chain[e] lands back where chain[k] set off from: the same airport or station, another one in the same city (out
+    from Gatwick, back to Luton; out from Paddington, back to Marylebone), or nearby after a visit on the way (a quick
+    change between two islands is a connection)."""
     here, there = chain[e], chain[k]
-    if here.arr and here.arr == there.dep or here.arr_city and here.arr_city == there.dep_city:
+    if here.arr and here.arr == there.dep:
         return True
-    far = max((d for x in chain[k:e + 1] if (d := _km(there.dep_at, x.arr_at)) != INF), default=INF)
-    near = _km(here.arr_at, there.dep_at) < min(BACK_KM, 0.5 * far)
-    return near and max(_stop(chain, i) for i in range(k + 1, e + 1)) >= LONG_STOP
+    d = _km(here.arr_at, there.dep_at)
+    if here.arr_city and here.arr_city == there.dep_city and \
+            (d < CITY_KM or d == INF and here.arr_country == there.dep_country):
+        return True
+    if d < SAME_PLACE_KM:
+        return True
+    far = max((x for g in chain[k:e + 1] if (x := _km(there.dep_at, g.arr_at)) != INF), default=INF)
+    return d < min(BACK_KM, 0.5 * far) and max(_stop(chain, i) for i in range(k + 1, e + 1)) >= VISIT
 
 
 def _stays(chain: list[_Leg]) -> set[int]:
     """The stops of a chain that are stays, not changes, by index (i: between chain[i-1] and chain[i]). A run of legs
-    that lands back where an earlier one set off is a round trip, and one of its stops is where you went: the farthest
-    of the visits (4 hours or more), or the longest stop if none is that long. The rest of the chain after that stay
-    is read the same way."""
+    that lands back where an earlier one set off is a round trip: each stop of 5 hours or more on it is a visit (a day
+    in Bologna, a night in Munich on the way home), or the longest stop is where you went if none is that long. The
+    rest of the chain after it is read the same way."""
     for e in range(1, len(chain)):
         k = next((k for k in range(e) if _back_at(chain, k, e)), None)
         if k is None:
             continue
         origin, stops = chain[k].dep_at, range(k + 1, e + 1)
-        visits = [i for i in stops if _stop(chain, i) >= LONG_STOP]
-        j = (max(visits, key=lambda i: (_km(origin, chain[i].dep_at), _stop(chain, i))) if visits else
-             max(stops, key=lambda i: (_stop(chain, i), _km(origin, chain[i].dep_at))))
-        return {j} | {j + i for i in _stays(chain[j:])}
+        visits = {i for i in stops if _stop(chain, i) >= VISIT} or \
+            {max(stops, key=lambda i: (_stop(chain, i), _km(origin, chain[i].dep_at)))}
+        last = max(visits)
+        return visits | {last + i for i in _stays(chain[last:])}
     return set()
 
 
@@ -166,21 +178,26 @@ class Links:
         return {"before": brief(before, me, before) if before else None,
                 "after": brief(me, after, after) if after else None}
 
-    def would_connect(self, x: _Leg, y: _Leg, leaves: datetime) -> bool:
-        """y, saved before x lands where y leaves, moved to `leaves`: would it be x's connection? Not when y's journey is
-        the way out and x's the way back: the stop would be the stay of a round trip, or the whole would come back
-        where it began. Otherwise yes when y is saved just a day off (an overnight flight, a date typed wrong), or the
-        route carries on onward; not when it doubles back (an open jaw: out to Milan, home from Rome), or can't tell."""
+    def would_connect(self, x: _Leg, y: _Leg, leaves: datetime, places: list[dict] = ()) -> bool:
+        """y, saved before x lands where y leaves, moved to `leaves`: would it be x's connection? Not when the stop
+        would be a stay on the way round. Not when the whole would come back where it began, through where you live
+        (or with no saved places to tell): that's the way out and the way back. Otherwise yes when y is saved just a
+        day off (an overnight flight, a date typed wrong) away from home, or when the route carries on onward; not
+        when it doubles back (an open jaw: out to Milan, home from Rome), or there's no telling."""
         before, after = self.back_to_start(x.id), self.chain(y.id)
         if {g.id for g in before} & {g.id for g in after}:
             return False
         moved = before + [replace(y, leaves=leaves, lands=y.lands + (leaves - y.leaves) if y.lands else None)] + after[1:]
-        if len(before) in _stays(moved) or _back_at(moved, 0, len(moved) - 1):
+        if len(before) in _stays(moved):
+            return False
+        hub = y.dep_at if y.dep_at[0] is not None else x.arr_at
+        home = any(_km(hub, (p.get("lat"), p.get("lon"))) < HOME_KM for p in places)
+        if _back_at(moved, 0, len(moved) - 1) and (home or not places):
             return False
         zone = tz(y.trip.get("dep_tz"))
-        if (leaves.astimezone(zone).date() - y.leaves.astimezone(zone).date()).days <= 1:
+        if not home and (leaves.astimezone(zone).date() - y.leaves.astimezone(zone).date()).days <= 1:
             return True
-        start, end, hub = before[0].dep_at, after[-1].arr_at, y.dep_at if y.dep_at[0] is not None else x.arr_at
+        start, end = before[0].dep_at, after[-1].arr_at
         apart, out, on = _km(start, end), _km(hub, start), _km(hub, end)
         return INF not in (apart, out, on) and apart >= min(out, on)
 
@@ -231,7 +248,9 @@ def _connection_day(leaves: datetime, lands: datetime, zone: str | None):
     return None
 
 
-def issues(legs: list[dict]) -> list[dict]:
+def issues(legs: list[dict], places: list[dict] = ()) -> list[dict]:
+    """What the legs of one booking give away: a booking reference saved as a flight, a connection on the wrong day.
+    places: your saved places, to tell your home airport from a hub."""
     if len(legs) < 2:
         return []
     out = []
@@ -263,7 +282,7 @@ def issues(legs: list[dict]) -> list[dict]:
             if not day:
                 continue
             new = datetime.combine(day, y_dep.astimezone(tz(zone)).time(), tzinfo=tz(zone))
-            if not links.would_connect(xl, yl, new):
+            if not links.would_connect(xl, yl, new, places):
                 continue  # y is on the way out and x on the way back, not a connection
             where = y.get("dep_name") or y.get("dep_code")
             out.append({"kind": "connection_day", "trip_id": y["id"], "date": day.isoformat(),
