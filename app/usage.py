@@ -20,7 +20,7 @@ from datetime import date, datetime, timedelta
 from . import config, db
 from .util import iso, month_key, now_utc
 
-log = logging.getLogger("puntuale.usage")
+log = logging.getLogger("naspifly.usage")
 
 LIMITS_KEY = "usage_limits"   # settings row: {"flightaware_budget_usd": x, "aerodatabox_max_units": n, "paused": [..]}
 WARN_PCT = 80

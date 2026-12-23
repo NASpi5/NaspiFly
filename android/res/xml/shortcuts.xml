@@ -6,8 +6,8 @@
         android:shortcutId="server"
         android:shortcutShortLabel="@string/shortcut_server">
         <intent
-            android:action="app.puntuale.SETUP"
-            android:targetClass="app.puntuale.MainActivity"
-            android:targetPackage="app.puntuale" />
+            android:action="app.naspifly.SETUP"
+            android:targetClass="app.naspifly.MainActivity"
+            android:targetPackage="app.naspifly" />
     </shortcut>
 </shortcuts>

@@ -10,7 +10,7 @@ from .providers import aerodatabox, flightaware, ldb
 from .providers.http import NotConfigured, ProviderError
 from .util import iso, local_span, minutes_between, now_utc, parse_dt, tz
 
-log = logging.getLogger("puntuale.live")
+log = logging.getLogger("naspifly.live")
 
 
 def arrival(trip: dict, lv: dict | None = None):

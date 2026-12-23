@@ -25,7 +25,7 @@ from .util import haversine_km, iso, local_span, now_utc, parse_dt, parse_hhmm, 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)  # at INFO it logs every request URL: keys, places, flights
-log = logging.getLogger("puntuale")
+log = logging.getLogger("naspifly")
 STATIC = Path(__file__).resolve().parent.parent / "static"
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 mimetypes.add_type("text/javascript", ".js")
@@ -974,7 +974,7 @@ def export(download: bool = False):
     }
     if not download:
         return data
-    name = f"puntuale-export-{now_utc().date().isoformat()}.json"
+    name = f"naspifly-export-{now_utc().date().isoformat()}.json"
     return JSONResponse(data, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 

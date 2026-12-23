@@ -104,11 +104,23 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 
 
+def _take_old_name() -> None:
+    """Data saved when the app was called Puntuale takes the new name: the journal beside it first, the file last,
+    so a stop half-way leaves nothing behind (the next start finishes the job)."""
+    old = getattr(config, "OLD_DB_PATH", None)
+    if not old or os.path.exists(config.DB_PATH) or not os.path.exists(old):
+        return
+    for suffix in ("-wal", "-shm", ""):
+        if os.path.exists(old + suffix):
+            os.replace(old + suffix, config.DB_PATH + suffix)
+
+
 def connect() -> sqlite3.Connection:
     global _conn
     with _lock:
         if _conn is None:
             os.makedirs(os.path.dirname(config.DB_PATH) or ".", exist_ok=True)
+            _take_old_name()
             _conn = sqlite3.connect(config.DB_PATH, check_same_thread=False, isolation_level=None)
             _conn.row_factory = sqlite3.Row
             _conn.execute("PRAGMA journal_mode=WAL")

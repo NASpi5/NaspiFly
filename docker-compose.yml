@@ -1,8 +1,8 @@
 services:
-  puntuale:
+  naspifly:
     build: .
-    image: puntuale:local
-    container_name: puntuale
+    image: naspifly:local
+    container_name: naspifly
     restart: unless-stopped
     # Host networking: the app listens on 127.0.0.1 only, on PORT from .env (default 8330); reach it
     # through Tailscale Serve. It can talk to ntfy on 127.0.0.1 without joining another compose network.

@@ -17,19 +17,20 @@ def env_number(name, default):
     try:
         return type(default)(env(name, default))
     except ValueError:
-        logging.getLogger("puntuale.config").warning("%s=%r is not a number: using %s", name, env(name), default)
+        logging.getLogger("naspifly.config").warning("%s=%r is not a number: using %s", name, env(name), default)
         return default
 
 
 DATA_DIR = env("DATA_DIR", "/data")
-DB_PATH = os.path.join(DATA_DIR, "puntuale.db")
+DB_PATH = os.path.join(DATA_DIR, "naspifly.db")
+OLD_DB_PATH = os.path.join(DATA_DIR, "puntuale.db")  # its name when the app was called Puntuale
 def env_on(name):
     """A switch that is on unless set to 0, false, no or off."""
     return env(name, "1").lower() not in ("0", "false", "no", "off")
 
 
 PUBLIC_URL = env("PUBLIC_URL", "").rstrip("/")
-# Where tapping a notification goes. Set to puntuale://open to open the Android app instead of the browser.
+# Where tapping a notification goes. Set to naspifly://open to open the Android app instead of the browser.
 CLICK_URL = (env("CLICK_URL", "") or PUBLIC_URL).rstrip("/")
 HOME_TZ = env("HOME_TZ", "Europe/London")
 SCHEDULER_ENABLED = env_on("SCHEDULER_ENABLED")

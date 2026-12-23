@@ -14,11 +14,12 @@ const ic = (name, cls = "") => `<svg class="ic ${cls}" aria-hidden="true"><use h
 
 /* Is the server answering? Not the same as navigator.onLine: a plane's or an airport's Wi-Fi can be "online" and
    answer nothing, and the Android WebView may never say it went offline. sw.js marks the copies it answers with
-   when the network fails (X-Puntuale-Offline), so they show what was last seen without passing for fresh news. */
+   when the network fails (X-NaspiFly-Offline), so they show what was last seen without passing for fresh news. */
 const net = { down: false };
 const keptCopies = new WeakSet();  // answers that came from the phone's offline copy, not the server
 const fromCopy = (d) => !!d && typeof d === "object" && keptCopies.has(d);
-const heard = (r) => { net.down = !!r.headers.get("X-Puntuale-Offline"); return !net.down; };
+// X-Puntuale-Offline: what the offline copy said before the app was renamed, until the phone has the new one
+const heard = (r) => { net.down = !!(r.headers.get("X-NaspiFly-Offline") || r.headers.get("X-Puntuale-Offline")); return !net.down; };
 
 async function api(path, opts = {}) {
   const o = { method: opts.method || "GET", headers: {} };
@@ -42,21 +43,30 @@ async function api(path, opts = {}) {
    With a trip id: that trip's answers, the trip list and the archive (its entry there no longer opens the trip).
    Without: everything, photos included. */
 const archived = (path) => path.startsWith("/api/archive") || path.startsWith("/api/wrapped/");
+// The offline copy's cache (sw.js), and its name before the app was renamed until sw.js has moved it over
+const DATA_CACHES = ["naspifly-data-v1", "puntuale-data-v1"];
+async function keptCaches() {
+  const out = [];
+  for (const name of DATA_CACHES) if (await caches.has(name)) out.push(await caches.open(name));
+  return out;
+}
 async function forgetCached(tripId) {
   forgetFlight(tripId);
   if (!window.caches) return;
-  if (tripId == null) { await caches.delete("puntuale-data-v1"); return; }
-  const cache = await caches.open("puntuale-data-v1");
-  for (const req of await cache.keys()) {
-    const path = new URL(req.url).pathname;
-    if (path === "/api/trips" || path === `/api/trips/${tripId}` || path.startsWith(`/api/trips/${tripId}/`) || archived(path)) await cache.delete(req);
+  if (tripId == null) { for (const name of DATA_CACHES) await caches.delete(name); return; }
+  for (const cache of await keptCaches()) {
+    for (const req of await cache.keys()) {
+      const path = new URL(req.url).pathname;
+      if (path === "/api/trips" || path === `/api/trips/${tripId}` || path.startsWith(`/api/trips/${tripId}/`) || archived(path)) await cache.delete(req);
+    }
   }
 }
 /* An archive entry added or deleted: the archive and year-in-travel answers kept for offline use are out of date. */
 async function forgetArchive() {
   if (!window.caches) return;
-  const cache = await caches.open("puntuale-data-v1");
-  for (const req of await cache.keys()) if (archived(new URL(req.url).pathname)) await cache.delete(req);
+  for (const cache of await keptCaches()) {
+    for (const req of await cache.keys()) if (archived(new URL(req.url).pathname)) await cache.delete(req);
+  }
 }
 
 function toast(msg, ms = 3200) {
@@ -927,7 +937,9 @@ const ADSB_FEEDS = { "adsb.lol": "https://adsb.lol/", "adsb.fi": "https://adsb.f
 
 /* Plane Wi-Fi mode is for one flight: switched on for this trip only. Its last answers are kept on the phone too,
    so a page reopened in the air with no signal starts from them, not from what it knew at the gate. */
-const LOWDATA = "puntuale-lowdata-", PULSE = "puntuale-pulse-";
+// The Android app's bridge: NaspiFlyApp, or PuntualeApp in versions 1.2.0 and older
+const nativeApp = () => window.NaspiFlyApp || window.PuntualeApp || null;
+const LOWDATA = "naspifly-lowdata-", PULSE = "naspifly-pulse-";
 const flightStore = {
   get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode, or full */ } },
@@ -955,7 +967,17 @@ function forgetFlight(tripId) {
   } catch (e) { /* storage blocked */ }
 }
 (function pruneFlights() {
-  flightStore.del("puntuale-lowdata");  // the old switch, one for every flight at once
+  try {
+    // Kept on this phone before the app was renamed (Puntuale): the same under the new name; the old switch, one
+    // for every flight at once, goes
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i) || "";
+      if (!k.startsWith("puntuale-")) continue;
+      const v = localStorage.getItem(k);
+      localStorage.removeItem(k);
+      if (k !== "puntuale-lowdata" && v != null) localStorage.setItem("naspifly-" + k.slice("puntuale-".length), v);
+    }
+  } catch (e) { /* storage blocked */ }
   try {
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const k = localStorage.key(i) || "";
@@ -2038,7 +2060,7 @@ async function wrappedPicture(w) {
   }
   c.textBaseline = "alphabetic";
   c.fillStyle = "#ffcc00"; c.font = `600 34px ${UI}`;
-  c.fillText("PUNTUALE", M, 132);
+  c.fillText("NASPIFLY", M, 132);
   c.fillStyle = "#ffffff"; c.font = `700 200px ${BIG}`;
   c.fillText(String(w.year), M - 6, 320);
   c.font = `600 60px ${UI}`;
@@ -2080,7 +2102,7 @@ function wrapText(c, text, x, y, maxW, lineH, maxLines) {
 
 /* The phone's share sheet with the picture; where there isn't one (or it can't take files), a download link. */
 async function shareWrapped(w, blob) {
-  const name = `puntuale-${w.year}.png`;
+  const name = `naspifly-${w.year}.png`;
   let file = null;
   try { file = new File([blob], name, { type: "image/png" }); } catch (e) { file = null; }
   if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -2181,7 +2203,7 @@ async function viewSettings() {
       Flight data: FlightAware, AeroDataBox. Plane positions: <a href="https://adsb.lol/" target="_blank" rel="noopener noreferrer">adsb.lol</a> (ODbL) and <a href="https://adsb.fi/" target="_blank" rel="noopener noreferrer">adsb.fi</a>. Airport weather: aviationweather.gov (NOAA).
       Italian trains: RFI station boards, timetables via Transitous. Destination photos: Wikimedia Commons contributors, credited on each trip. Maps: Natural Earth (public domain).
       Typeface: Barlow by Jeremy Tribby (SIL Open Font License).</p>
-      ${window.PuntualeApp ? `<div class="actions"><button class="btn tonal" id="a-server">Change server address</button></div>` : ""}</div>`;
+      ${nativeApp() ? `<div class="actions"><button class="btn tonal" id="a-server">Change server address</button></div>` : ""}</div>`;
 
   // Kit: is it answering, and with how many bags
   if (P.kit && P.kit.configured) {
@@ -2242,7 +2264,7 @@ async function viewSettings() {
   });
   $("#e-export").addEventListener("click", () => { window.location.href = "/api/export?download=1"; });
   const srv = $("#a-server");
-  if (srv) srv.addEventListener("click", () => window.PuntualeApp.changeServer());
+  if (srv) srv.addEventListener("click", () => nativeApp().changeServer());
   twoTap($("#e-wipe"), "Tap again: deletes all trips", async () => {
     try { await api("/wipe", { method: "POST", body: { confirm: "DELETE" } }); await forgetCached(); toast("All data deleted"); state.places = []; location.hash = "#/"; }
     catch (err) { toast(err.message); }

@@ -7,7 +7,7 @@ from datetime import datetime, time, timedelta
 from . import config, db, itinerary, routing
 from .util import iso, now_utc, parse_dt, parse_hhmm, tz
 
-log = logging.getLogger("puntuale.reminders")
+log = logging.getLogger("naspifly.reminders")
 KIND_ICON = {"flight": "✈️", "uk_rail": "🚆", "it_rail": "🚄"}
 
 

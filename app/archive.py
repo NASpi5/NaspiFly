@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from . import db, live, refdata, stats
 from .util import haversine_km, iso, local_span, local_to_utc, minutes_between, now_utc, parse_dt, tz
 
-log = logging.getLogger("puntuale.archive")
+log = logging.getLogger("naspifly.archive")
 SETTLE = timedelta(hours=2)  # after it gets in, before it is archived: the last live poll has landed by then
 REFRESH_FOR = timedelta(hours=48)  # live data that comes in late (a delay, the plane) still reaches the row
 BOARD_FROM = timedelta(minutes=10)  # a departure board read this close to the train leaving says how late it went

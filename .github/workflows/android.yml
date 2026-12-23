@@ -1,7 +1,7 @@
 name: Android app
 
 # Publish an APK on the Releases page: run this workflow from the Actions tab with "release" ticked
-# (it tags app-v<version> from android/src/app/puntuale/BuildInfo.java), or push a tag like app-v1.0.0.
+# (it tags app-v<version> from android/src/app/naspifly/BuildInfo.java), or push a tag like app-v1.0.0.
 # Run it without "release" to just build one (download it under "Artifacts").
 on:
   push:
@@ -39,7 +39,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION="$(sed -n 's/.*VERSION = "\(.*\)".*/\1/p' android/src/app/puntuale/BuildInfo.java)"
+          VERSION="$(sed -n 's/.*VERSION = "\(.*\)".*/\1/p' android/src/app/naspifly/BuildInfo.java)"
           TAG="$GITHUB_REF_NAME"
           case "$TAG" in app-v*) ;; *) TAG="app-v$VERSION" ;; esac
           gh release create "$TAG" android/out/*.apk android/out/*.sha256 --target "$GITHUB_SHA" \

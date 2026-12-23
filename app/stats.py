@@ -10,7 +10,7 @@ from .providers import aerodatabox, flightaware, hsp
 from .providers.http import ProviderError
 from .util import day_type, iso, now_utc, parse_dt, parse_hhmm, percentile, tz
 
-log = logging.getLogger("puntuale.stats")
+log = logging.getLogger("naspifly.stats")
 FLIGHT_LIMIT = 15.0
 TRAIN_LIMIT = 5.0
 _bg_tasks: dict[str, asyncio.Task] = {}  # per-run detail fetches under way; holding the task keeps it alive

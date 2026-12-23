@@ -11,7 +11,7 @@ from .providers import flightaware, kit, ntfy
 from .providers.http import ProviderError
 from .util import iso, now_utc, parse_dt, tz
 
-log = logging.getLogger("puntuale.scheduler")
+log = logging.getLogger("naspifly.scheduler")
 _last_live: dict[int, float] = {}
 _last_track = [0.0]
 STALE_AFTER = timedelta(hours=3)

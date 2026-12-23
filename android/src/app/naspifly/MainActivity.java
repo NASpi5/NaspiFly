@@ -1,4 +1,4 @@
-package app.puntuale;
+package app.naspifly;
 
 import android.Manifest;
 import android.app.Activity;
@@ -43,8 +43,8 @@ import android.widget.Toast;
  * trips, reminders and history all live on the server. Links outside the server open in other apps.
  */
 public class MainActivity extends Activity {
-    static final String ACTION_SETUP = "app.puntuale.SETUP";
-    private static final String PREFS = "puntuale";
+    static final String ACTION_SETUP = "app.naspifly.SETUP";
+    private static final String PREFS = "naspifly";
     private static final String KEY_URL = "server_url";
     private static final int REQ_LOCATION = 7;
     private static final int REQ_FILE = 8;
@@ -68,9 +68,9 @@ public class MainActivity extends Activity {
         s.setGeolocationEnabled(true);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
-        s.setUserAgentString(s.getUserAgentString() + " PuntualeApp/" + BuildInfo.VERSION);
+        s.setUserAgentString(s.getUserAgentString() + " NaspiFlyApp/" + BuildInfo.VERSION);
 
-        web.addJavascriptInterface(new Bridge(), "PuntualeApp");
+        web.addJavascriptInterface(new Bridge(), "NaspiFlyApp");
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new Chrome());
         web.setDownloadListener(new DownloadListener() {
@@ -106,7 +106,8 @@ public class MainActivity extends Activity {
             return;
         }
         Uri data = intent != null ? intent.getData() : null;
-        if (data != null && "puntuale".equals(data.getScheme())) {
+        // naspifly://, or puntuale:// in notifications sent before the app was renamed
+        if (data != null && ("naspifly".equals(data.getScheme()) || "puntuale".equals(data.getScheme()))) {
             String frag = data.getEncodedFragment();
             load(base + "/" + (frag != null ? "#" + frag : ""));
             return;
@@ -248,8 +249,8 @@ public class MainActivity extends Activity {
                 + "<body><main><h1>Can't reach your server</h1>"
                 + "<p>Is Tailscale connected? NaspiFly only works over your tailnet.</p>"
                 + "<p style='font-size:12px'>" + TextUtils.htmlEncode(why == null ? "" : why) + "</p>"
-                + "<button onclick='PuntualeApp.retry()'>Try again</button><br>"
-                + "<button class='alt' onclick='PuntualeApp.changeServer()'>Change server address</button>"
+                + "<button onclick='NaspiFlyApp.retry()'>Try again</button><br>"
+                + "<button class='alt' onclick='NaspiFlyApp.changeServer()'>Change server address</button>"
                 + "</main></body></html>";
         web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
     }
@@ -447,7 +448,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Called from the web app (window.PuntualeApp). */
+    /** Called from the web app (window.NaspiFlyApp). */
     public final class Bridge {
         @JavascriptInterface
         public void setTheme(final String theme) {

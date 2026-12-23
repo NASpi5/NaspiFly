@@ -8,7 +8,7 @@ import httpx
 
 from .. import config
 
-log = logging.getLogger("puntuale.http")
+log = logging.getLogger("naspifly.http")
 _client: httpx.AsyncClient | None = None
 
 

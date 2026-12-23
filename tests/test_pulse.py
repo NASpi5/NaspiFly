@@ -112,4 +112,4 @@ def test_offline_copies_are_marked_and_read():
     position or status is shown as last seen, never as live."""
     sw = (ROOT / "static" / "sw.js").read_text()
     js = (ROOT / "static" / "app.js").read_text()
-    assert sw.count("X-Puntuale-Offline") >= 2 and "X-Puntuale-Offline" in js
+    assert sw.count("X-NaspiFly-Offline") >= 2 and "X-NaspiFly-Offline" in js

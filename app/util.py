@@ -8,7 +8,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-log = logging.getLogger("puntuale.util")
+log = logging.getLogger("naspifly.util")
 UTC = timezone.utc
 
 

@@ -854,7 +854,7 @@ def test_destination_photo_from_commons(client, mock):
     assert client.get(f"/api/trips/{tid}/photo").json()["photo"]["url"] == ph["url"]
     assert len(mock.calls) == n  # kept on the Pi
     assert client.get("/api/trips").json()["trips"][0]["photo"]["url"] == ph["url"]
-    assert client.get("/api/photos/..%2Fpuntuale.db").status_code == 404
+    assert client.get("/api/photos/..%2Fnaspifly.db").status_code == 404
 
 
 def test_photo_is_of_the_city_not_a_namesake(client, mock):
@@ -1098,10 +1098,10 @@ def test_no_way_home_on_outbound_trip(client, mock):
 
 def test_export_download_and_app_click_links(client, mock, monkeypatch):
     r = client.get("/api/export?download=1")
-    assert r.status_code == 200 and r.headers["content-disposition"].startswith('attachment; filename="puntuale-export-')
+    assert r.status_code == 200 and r.headers["content-disposition"].startswith('attachment; filename="naspifly-export-')
     assert "trips" in r.json()
-    monkeypatch.setattr(config, "CLICK_URL", "puntuale://open")
-    assert reminders.click_url(5) == "puntuale://open/#/trip/5"
+    monkeypatch.setattr(config, "CLICK_URL", "naspifly://open")
+    assert reminders.click_url(5) == "naspifly://open/#/trip/5"
 
 
 def test_transitous_leg_line_prefers_route_name_over_trip_code():
@@ -1363,3 +1363,23 @@ def test_adsb_parse_ignores_stale_reports():
     assert adsb.parse({"ac": [{"lat": 1, "lon": 2, "seen_pos": 900}]}) is None
     p = adsb.parse({"ac": [{"lat": 45.4, "lon": 9.3, "alt_baro": "ground", "seen_pos": 3}], "now": 1797523025500})
     assert p["on_ground"] and p["alt_ft"] == 0 and p["at"].endswith("Z")
+
+
+def test_data_saved_under_the_old_name_is_kept(tmp_path, monkeypatch):
+    """An install from when the app was called Puntuale: its data file and journal take the new name on start, with
+    what was still only in the journal (the app stopped without closing the database)."""
+    import sqlite3
+    import subprocess
+    import sys
+    old, new = tmp_path / "puntuale.db", tmp_path / "naspifly.db"
+    stop = (f"import os, sqlite3; c = sqlite3.connect({str(old)!r}); c.execute('PRAGMA journal_mode=WAL'); "
+            "c.execute('CREATE TABLE t (x)'); c.execute('INSERT INTO t VALUES (42)'); c.commit(); os._exit(0)")
+    subprocess.run([sys.executable, "-c", stop], check=True)
+    assert (tmp_path / "puntuale.db-wal").exists()
+    monkeypatch.setattr(config, "DB_PATH", str(new))
+    monkeypatch.setattr(config, "OLD_DB_PATH", str(old))
+    db._take_old_name()
+    assert new.exists() and not old.exists() and not (tmp_path / "puntuale.db-wal").exists()
+    assert sqlite3.connect(new).execute("SELECT x FROM t").fetchone() == (42,)
+    db._take_old_name()  # nothing left to do: the new file stays as it is
+    assert new.exists()

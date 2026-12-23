@@ -4,7 +4,9 @@ function applyTheme() {
   try { t = localStorage.getItem("theme"); } catch (e) { /* storage blocked */ }
   if (!t) t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   document.documentElement.setAttribute("data-theme", t);
-  try { if (window.PuntualeApp) window.PuntualeApp.setTheme(t); } catch (e) { /* not in the Android app */ }
+  // The Android app: NaspiFlyApp, or PuntualeApp in versions 1.2.0 and older
+  var app = window.NaspiFlyApp || window.PuntualeApp;
+  try { if (app) app.setTheme(t); } catch (e) { /* not in the Android app */ }
 }
 applyTheme();
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);

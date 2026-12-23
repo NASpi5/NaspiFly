@@ -11,7 +11,7 @@ from urllib.parse import quote, unquote
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ.update({
-    "DATA_DIR": tempfile.mkdtemp(prefix="puntuale-test-"),
+    "DATA_DIR": tempfile.mkdtemp(prefix="naspifly-test-"),
     "SCHEDULER_ENABLED": "0",
     "PUBLIC_URL": "https://server.example.ts.net:10017",
     "NTFY_URL": "http://ntfy.test",
@@ -21,7 +21,7 @@ os.environ.update({
     "AERODATABOX_API_KEY": "adb-test",
     "HSP_API_KEY": "hsp-test",
     "LDB_API_KEY": "ldb-test",
-    "TRANSITOUS_CONTACT": "https://github.com/example/puntuale",
+    "TRANSITOUS_CONTACT": "https://github.com/example/naspifly",
     "KIT_URL": "http://kit.test",
 })
 

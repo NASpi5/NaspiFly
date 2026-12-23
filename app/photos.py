@@ -21,7 +21,7 @@ from . import config, db
 from .providers.http import ProviderError, json_body, request
 from .util import haversine_km
 
-log = logging.getLogger("puntuale.photos")
+log = logging.getLogger("naspifly.photos")
 PROVIDER = "wikimedia"
 WIDTH = 1280  # one of Wikimedia's standard thumbnail widths
 LANG = {"IT": "it", "FR": "fr", "ES": "es", "DE": "de", "PT": "pt", "NL": "nl"}

@@ -17,7 +17,7 @@ from .providers import rfi, transitous
 from .providers.http import NotConfigured, ProviderError
 from .util import iso, minutes_between, now_utc, parse_dt, tz
 
-log = logging.getLogger("puntuale.italy")
+log = logging.getLogger("naspifly.italy")
 ROME = "Europe/Rome"
 ITALY = (41.9, 12.5)
 RAIL = set(transitous.RAIL_MODES.split(","))

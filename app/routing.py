@@ -10,7 +10,7 @@ from .providers import tfl, transitous
 from .providers.http import ProviderError
 from .util import haversine_km, in_london, iso, now_utc, parse_dt, round_coord
 
-log = logging.getLogger("puntuale.routing")
+log = logging.getLogger("naspifly.routing")
 NEAR_KM = 150
 # What the airport's own stop is called locally: transit feeds say "Aeroporto", not "Bari / Palese International Airport".
 LOCAL_AIRPORT_WORD = {"IT": "Aeroporto", "PT": "Aeroporto", "BR": "Aeroporto", "ES": "Aeropuerto", "FR": "Aéroport",

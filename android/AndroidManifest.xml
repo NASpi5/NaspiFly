@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.puntuale">
+    package="app.naspifly">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Lets the page know when the phone goes offline (in the air), so the map says "No signal" instead of
@@ -16,7 +16,7 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Puntuale">
+        android:theme="@style/Theme.NaspiFly">
 
         <activity
             android:name=".MainActivity"
@@ -27,11 +27,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Notification taps: set CLICK_URL=puntuale://open on the server -->
+            <!-- Notification taps: set CLICK_URL=naspifly://open on the server (puntuale:// is the name before the
+                 rename, still opened so taps on notifications already on the phone keep working) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="naspifly" />
                 <data android:scheme="puntuale" />
             </intent-filter>
             <meta-data

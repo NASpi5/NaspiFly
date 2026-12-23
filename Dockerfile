@@ -16,7 +16,7 @@ COPY app ./app
 COPY static ./static
 
 # Runs as uid 1000 (the usual first user on a Pi), so ./data stays owned by you.
-RUN useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin puntuale \
+RUN useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin naspifly \
     && mkdir -p /data && chown 1000:1000 /data
 USER 1000:1000
 

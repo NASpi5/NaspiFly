@@ -1,6 +1,7 @@
 // Offline shell + last-known trip data, so a trip you have opened before still opens at the gate with no signal.
-const SHELL = "puntuale-shell-v9";
-const DATA = "puntuale-data-v1";
+const SHELL = "naspifly-shell-v10";
+const DATA = "naspifly-data-v1";
+const OLD_DATA = "puntuale-data-v1";  // the trips kept offline before the app was renamed: moved over once
 const ASSETS = ["/", "/styles.css", "/app.js", "/map.js", "/geo/world.json", "/theme.js", "/manifest.webmanifest", "/icons/favicon.svg", "/icons/icon-192.png",
   "/fonts/barlow-latin-400-normal.woff2", "/fonts/barlow-latin-500-normal.woff2", "/fonts/barlow-latin-600-normal.woff2",
   "/fonts/barlow-condensed-latin-600-normal.woff2", "/fonts/barlow-condensed-latin-700-normal.woff2"];
@@ -9,8 +10,20 @@ self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(SHELL).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
 });
 
+/* The trips kept for offline use under the app's old name come along, so none is lost at the gate. */
+async function takeOldData() {
+  if (!(await caches.has(OLD_DATA))) return;
+  const old = await caches.open(OLD_DATA), now = await caches.open(DATA);
+  for (const req of await old.keys()) {
+    if (await now.match(req)) continue;
+    const resp = await old.match(req);
+    if (resp) await now.put(req, resp);
+  }
+}
+
 self.addEventListener("activate", (e) => {
-  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => ![SHELL, DATA].includes(k)).map((k) => caches.delete(k))))
+  e.waitUntil(takeOldData().catch(() => {})
+    .then(() => caches.keys()).then((keys) => Promise.all(keys.filter((k) => ![SHELL, DATA].includes(k)).map((k) => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 
@@ -18,7 +31,7 @@ self.addEventListener("activate", (e) => {
    never takes it for fresh news (a plane's position from an hour ago drawn as live). */
 function kept(resp) {
   const headers = new Headers(resp.headers);
-  headers.set("X-Puntuale-Offline", "1");
+  headers.set("X-NaspiFly-Offline", "1");
   return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers });
 }
 
@@ -56,7 +69,7 @@ self.addEventListener("fetch", (e) => {
       }
       return resp;
     }).catch(() => caches.match(e.request).then((hit) => (hit ? kept(hit)
-      : new Response(JSON.stringify({ detail: "Offline" }), { status: 503, headers: { "Content-Type": "application/json", "X-Puntuale-Offline": "1" } })))));
+      : new Response(JSON.stringify({ detail: "Offline" }), { status: 503, headers: { "Content-Type": "application/json", "X-NaspiFly-Offline": "1" } })))));
     return;
   }
   // "no-cache": ask the server every time, so the browser's own cache can't pair a new page with an old app.js

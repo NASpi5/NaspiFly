@@ -98,19 +98,20 @@ Notes on the data:
 
 ## Deploy (Raspberry Pi / any Docker host)
 
-NaspiFly was called Puntuale. Names you never see keep the old one, so existing installs update in place: the
-container and image (`puntuale`), the data file (`data/puntuale.db`), the Android package and its `puntuale://`
-link, and the signing key alias.
+NaspiFly was called Puntuale until December 2026. An install from then updates in place: its data file
+(`data/puntuale.db`) is renamed `data/naspifly.db` on the first start, and the phone keeps what it had kept for
+offline use. The Android app changed its package to `app.naspifly` in version 1.3.0: install it next to the old
+one, enter your server address, then uninstall the old one. It also opens the old `puntuale://` notification links.
 
 ```sh
-# 1. Put the folder on the server, e.g. ~/docker/puntuale, then:
-cd ~/docker/puntuale
+# 1. Put the folder on the server, e.g. ~/docker/naspifly, then:
+cd ~/docker/naspifly
 mkdir -p data
 cp .env.example .env && nano .env        # keys, ntfy token, PUBLIC_URL
 
 # 2. Build and start (listens on 127.0.0.1 only, on PORT from .env, default 8330)
 docker compose up -d --build
-docker logs -f puntuale
+docker logs -f naspifly
 
 # 3. HTTPS on your tailnet (needed for the phone). Pick a free port, and use your PORT:
 tailscale serve status
@@ -152,13 +153,13 @@ It stores only your server address; everything else stays on the server, so the 
   like `app-v1.0.1`) to publish a new version. Locally: `ANDROID_HOME=... android/build.sh`.
 - **First start** asks for the server address, e.g. `https://myserver.my-tailnet.ts.net:10017`.
   Change it later by long-pressing the app icon → *Server address*.
-- **Notification taps open the app**: set `CLICK_URL=puntuale://open` in `.env` and restart.
+- **Notification taps open the app**: set `CLICK_URL=naspifly://open` in `.env` and restart.
 - **Updates over the top** need the same signing key every time. Make one once, keep it safe, and add it
   to the repo as Actions secrets `ANDROID_KEYSTORE_B64` and `ANDROID_KEYSTORE_PASSWORD`:
 
   ```sh
-  keytool -genkeypair -keystore puntuale.jks -alias puntuale -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=NaspiFly"
-  base64 -w0 puntuale.jks   # paste as ANDROID_KEYSTORE_B64
+  keytool -genkeypair -keystore naspifly.jks -alias naspifly -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=NaspiFly"
+  base64 -w0 naspifly.jks   # paste as ANDROID_KEYSTORE_B64
   ```
 
   Without them each build gets a throwaway key, so uninstall the old app before installing a new one.
