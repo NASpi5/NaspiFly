@@ -117,15 +117,23 @@ def _take_old_name() -> None:
         # Left by going back to a version from before the rename: what it saved is in there, not here
         log.warning("%s is also there, from a version before the rename, and is not used", old)
         return
+    for suffix in ("-wal", "-journal"):
+        # The new name's journal without its file (renamed back to go to an old version, the journal left): it
+        # would be read into the file moved in beside it
+        if os.path.exists(config.DB_PATH + suffix):
+            raise RuntimeError(f"{config.DB_PATH}{suffix} is there without {config.DB_PATH}: it goes with the data "
+                               f"file renamed back to {old}; move it away, then start this again")
     c = sqlite3.connect(old, isolation_level=None)
     try:
         mode = c.execute("PRAGMA journal_mode=DELETE").fetchone()[0]
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if getattr(e, "sqlite_errorcode", None) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise  # the disk full, the folder not writable...: as SQLite says it
         mode = None
     finally:
         c.close()
     if mode != "delete":
-        raise RuntimeError(f"{old} is open in another program, probably this app under its old name (docker rm -f "
+        raise RuntimeError(f"{old} is open in another program, probably this app under its old name (docker stop "
                            "puntuale): stop that, then start this again")
     os.replace(old, config.DB_PATH)
 

@@ -1411,6 +1411,34 @@ def test_old_data_file_still_open_stops_the_start(tmp_path, monkeypatch):
     assert sqlite3.connect(new).execute("SELECT x FROM t").fetchone() == (7,)
 
 
+def test_new_name_journal_left_behind_stops_the_move(tmp_path, monkeypatch):
+    """Gone back to an old version with the file renamed back but its journal left: the old file isn't moved in
+    beside a journal that isn't its own."""
+    import sqlite3
+    import pytest
+    old, new = tmp_path / "puntuale.db", tmp_path / "naspifly.db"
+    c = sqlite3.connect(old); c.execute("CREATE TABLE t (x)"); c.execute("INSERT INTO t VALUES (3)"); c.commit(); c.close()
+    (tmp_path / "naspifly.db-wal").write_bytes(b"not this file's")
+    monkeypatch.setattr(config, "DB_PATH", str(new))
+    monkeypatch.setattr(config, "OLD_DB_PATH", str(old))
+    with pytest.raises(RuntimeError, match="naspifly.db-wal is there without"):
+        db._take_old_name()
+    assert old.exists() and not new.exists()
+
+
+def test_old_data_file_error_is_shown_as_it_is(tmp_path, monkeypatch):
+    """Something else wrong with the old file (here: not a database at all): SQLite's own error, not a guess."""
+    import sqlite3
+    import pytest
+    old, new = tmp_path / "puntuale.db", tmp_path / "naspifly.db"
+    old.write_bytes(b"x" * 4096)
+    monkeypatch.setattr(config, "DB_PATH", str(new))
+    monkeypatch.setattr(config, "OLD_DB_PATH", str(old))
+    with pytest.raises(sqlite3.DatabaseError, match="not a database"):
+        db._take_old_name()
+    assert old.exists() and not new.exists()
+
+
 def test_old_data_file_beside_the_new_one_is_left_alone(tmp_path, monkeypatch, caplog):
     """Both there (after going back to a version from before the rename): the new one is used, the old one is
     kept as it is and named in the log."""

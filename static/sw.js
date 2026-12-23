@@ -29,6 +29,9 @@ self.addEventListener("activate", (e) => {
     .then(() => self.clients.claim()));
 });
 
+/* The copy kept under the new name first: the old name's, if it is still there, is older */
+const lastSeen = (req) => caches.match(req, { cacheName: DATA }).then((hit) => hit || caches.match(req));
+
 /* A kept answer handed over because the network failed: marked, so the page shows it as what was last seen and
    never takes it for fresh news (a plane's position from an hour ago drawn as live). */
 function kept(resp) {
@@ -71,7 +74,7 @@ self.addEventListener("fetch", (e) => {
         keep.then((ok) => { if (ok) caches.open(DATA).then((c) => c.put(e.request, copy)); });
       }
       return resp;
-    }).catch(() => caches.match(e.request).then((hit) => (hit ? kept(hit)
+    }).catch(() => lastSeen(e.request).then((hit) => (hit ? kept(hit)
       : new Response(JSON.stringify({ detail: "Offline" }), { status: 503, headers: { "Content-Type": "application/json", "X-NaspiFly-Offline": "1", "X-Puntuale-Offline": "1" } })))));
     return;
   }

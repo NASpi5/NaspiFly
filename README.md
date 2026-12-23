@@ -100,10 +100,12 @@ Notes on the data:
 
 NaspiFly was called Puntuale until December 2026. To update an install from then:
 
-- Remove the old container first, `docker rm -f puntuale`: the container has a new name, so `docker compose up`
-  would start a second one beside it. (If the old one is still running, the new one won't start, and says why.)
+- Remove the old container first, `docker stop puntuale && docker rm puntuale`: the container has a new name, so
+  `docker compose up` would start a second one beside it. (If the old one is still running, the new one won't
+  start, and says why.)
 - On the first start the data file `data/puntuale.db` is renamed `data/naspifly.db`. To go back to a version from
-  before the rename, stop NaspiFly and rename it back to `data/puntuale.db` first, or the old version starts empty.
+  before the rename: `docker compose down`, then rename `data/naspifly.db` back to `data/puntuale.db`, and with it
+  `naspifly.db-wal` and `naspifly.db-shm` if they are there. An old version started without this starts empty.
 - A browser keeps what it had kept for offline use. The Android app changed its package to `app.naspifly` in
   version 1.3.0, so it is a new app and starts empty: uninstall the old one, install 1.3.0 and enter your server
   address, then open your upcoming trips once (so they open with no signal) and choose your theme again. It also
@@ -159,7 +161,8 @@ It stores only your server address; everything else stays on the server, so the 
   like `app-v1.0.1`) to publish a new version. Locally: `ANDROID_HOME=... android/build.sh`.
 - **First start** asks for the server address, e.g. `https://myserver.my-tailnet.ts.net:10017`.
   Change it later by long-pressing the app icon → *Server address*.
-- **Notification taps open the app**: set `CLICK_URL=naspifly://open` in `.env` and restart.
+- **Notification taps open the app**: set `CLICK_URL=naspifly://open` in `.env`, then `docker compose up -d`
+  (a restart keeps the old value).
 - **Updates over the top** need the same signing key every time. Make one once, keep it safe, and add it
   to the repo as Actions secrets `ANDROID_KEYSTORE_B64` and `ANDROID_KEYSTORE_PASSWORD`:
 
