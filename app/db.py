@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -10,6 +11,7 @@ from typing import Any
 from . import config
 from .util import iso, now_utc
 
+log = logging.getLogger("naspifly.db")
 _lock = threading.RLock()
 _conn: sqlite3.Connection | None = None
 
@@ -105,14 +107,27 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 
 
 def _take_old_name() -> None:
-    """Data saved when the app was called Puntuale takes the new name: the journal beside it first, the file last,
-    so a stop half-way leaves nothing behind (the next start finishes the job)."""
+    """Data saved when the app was called Puntuale takes the new name. Its journal is written into the file first,
+    which SQLite allows only while nothing else has the file open: so an older copy of the app still running on the
+    same data stops this start, before anything is moved from under it, and the move is then one rename."""
     old = getattr(config, "OLD_DB_PATH", None)
-    if not old or os.path.exists(config.DB_PATH) or not os.path.exists(old):
+    if not old or not os.path.exists(old):
         return
-    for suffix in ("-wal", "-shm", ""):
-        if os.path.exists(old + suffix):
-            os.replace(old + suffix, config.DB_PATH + suffix)
+    if os.path.exists(config.DB_PATH):
+        # Left by going back to a version from before the rename: what it saved is in there, not here
+        log.warning("%s is also there, from a version before the rename, and is not used", old)
+        return
+    c = sqlite3.connect(old, isolation_level=None)
+    try:
+        mode = c.execute("PRAGMA journal_mode=DELETE").fetchone()[0]
+    except sqlite3.OperationalError:
+        mode = None
+    finally:
+        c.close()
+    if mode != "delete":
+        raise RuntimeError(f"{old} is open in another program, probably this app under its old name (docker rm -f "
+                           "puntuale): stop that, then start this again")
+    os.replace(old, config.DB_PATH)
 
 
 def connect() -> sqlite3.Connection:

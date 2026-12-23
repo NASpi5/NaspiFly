@@ -98,10 +98,16 @@ Notes on the data:
 
 ## Deploy (Raspberry Pi / any Docker host)
 
-NaspiFly was called Puntuale until December 2026. An install from then updates in place: its data file
-(`data/puntuale.db`) is renamed `data/naspifly.db` on the first start, and the phone keeps what it had kept for
-offline use. The Android app changed its package to `app.naspifly` in version 1.3.0: install it next to the old
-one, enter your server address, then uninstall the old one. It also opens the old `puntuale://` notification links.
+NaspiFly was called Puntuale until December 2026. To update an install from then:
+
+- Remove the old container first, `docker rm -f puntuale`: the container has a new name, so `docker compose up`
+  would start a second one beside it. (If the old one is still running, the new one won't start, and says why.)
+- On the first start the data file `data/puntuale.db` is renamed `data/naspifly.db`. To go back to a version from
+  before the rename, stop NaspiFly and rename it back to `data/puntuale.db` first, or the old version starts empty.
+- A browser keeps what it had kept for offline use. The Android app changed its package to `app.naspifly` in
+  version 1.3.0, so it is a new app and starts empty: uninstall the old one, install 1.3.0 and enter your server
+  address, then open your upcoming trips once (so they open with no signal) and choose your theme again. It also
+  opens the old `puntuale://` notification links.
 
 ```sh
 # 1. Put the folder on the server, e.g. ~/docker/naspifly, then:

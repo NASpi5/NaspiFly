@@ -22,8 +22,10 @@ async function takeOldData() {
 }
 
 self.addEventListener("activate", (e) => {
-  e.waitUntil(takeOldData().catch(() => {})
-    .then(() => caches.keys()).then((keys) => Promise.all(keys.filter((k) => ![SHELL, DATA].includes(k)).map((k) => caches.delete(k))))
+  // The old trips stay where they are if they couldn't all be moved (a phone out of space): the page reads both
+  e.waitUntil(takeOldData().then(() => true, () => false)
+    .then((moved) => caches.keys().then((keys) => Promise.all(keys.filter((k) => ![SHELL, DATA].includes(k) && (moved || k !== OLD_DATA))
+      .map((k) => caches.delete(k)))))
     .then(() => self.clients.claim()));
 });
 
@@ -32,6 +34,7 @@ self.addEventListener("activate", (e) => {
 function kept(resp) {
   const headers = new Headers(resp.headers);
   headers.set("X-NaspiFly-Offline", "1");
+  headers.set("X-Puntuale-Offline", "1");  // for a page still open from before the rename, until it reloads
   return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers });
 }
 
@@ -69,7 +72,7 @@ self.addEventListener("fetch", (e) => {
       }
       return resp;
     }).catch(() => caches.match(e.request).then((hit) => (hit ? kept(hit)
-      : new Response(JSON.stringify({ detail: "Offline" }), { status: 503, headers: { "Content-Type": "application/json", "X-NaspiFly-Offline": "1" } })))));
+      : new Response(JSON.stringify({ detail: "Offline" }), { status: 503, headers: { "Content-Type": "application/json", "X-NaspiFly-Offline": "1", "X-Puntuale-Offline": "1" } })))));
     return;
   }
   // "no-cache": ask the server every time, so the browser's own cache can't pair a new page with an old app.js

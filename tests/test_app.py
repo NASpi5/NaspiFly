@@ -1383,3 +1383,46 @@ def test_data_saved_under_the_old_name_is_kept(tmp_path, monkeypatch):
     assert sqlite3.connect(new).execute("SELECT x FROM t").fetchone() == (42,)
     db._take_old_name()  # nothing left to do: the new file stays as it is
     assert new.exists()
+
+
+def test_old_data_file_still_open_stops_the_start(tmp_path, monkeypatch):
+    """The app under its old name still running on the same data: nothing is moved from under it, and the start
+    stops saying why."""
+    import sqlite3
+    import subprocess
+    import sys
+    import pytest
+    old, new = tmp_path / "puntuale.db", tmp_path / "naspifly.db"
+    hold = (f"import sqlite3, sys; c = sqlite3.connect({str(old)!r}, isolation_level=None); "
+            "c.execute('PRAGMA journal_mode=WAL'); c.execute('CREATE TABLE t (x)'); c.execute('INSERT INTO t VALUES (7)'); "
+            "print('open', flush=True); sys.stdin.read()")
+    holder = subprocess.Popen([sys.executable, "-c", hold], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "open"
+        monkeypatch.setattr(config, "DB_PATH", str(new))
+        monkeypatch.setattr(config, "OLD_DB_PATH", str(old))
+        with pytest.raises(RuntimeError, match="open in another program"):
+            db._take_old_name()
+        assert old.exists() and (tmp_path / "puntuale.db-wal").exists() and not new.exists()
+    finally:
+        holder.communicate("")  # it closes the database and ends
+    db._take_old_name()  # closed now: it moves, as one file, with what was in the journal
+    assert new.exists() and not old.exists() and not list(tmp_path.glob("puntuale.db*"))
+    assert sqlite3.connect(new).execute("SELECT x FROM t").fetchone() == (7,)
+
+
+def test_old_data_file_beside_the_new_one_is_left_alone(tmp_path, monkeypatch, caplog):
+    """Both there (after going back to a version from before the rename): the new one is used, the old one is
+    kept as it is and named in the log."""
+    import sqlite3
+    old, new = tmp_path / "puntuale.db", tmp_path / "naspifly.db"
+    for path, x in ((old, 1), (new, 2)):
+        c = sqlite3.connect(path)
+        c.execute("CREATE TABLE t (x)"); c.execute("INSERT INTO t VALUES (?)", (x,)); c.commit(); c.close()
+    monkeypatch.setattr(config, "DB_PATH", str(new))
+    monkeypatch.setattr(config, "OLD_DB_PATH", str(old))
+    with caplog.at_level("WARNING", logger="naspifly.db"):
+        db._take_old_name()
+    assert "puntuale.db is also there" in caplog.text
+    assert sqlite3.connect(old).execute("SELECT x FROM t").fetchone() == (1,)
+    assert sqlite3.connect(new).execute("SELECT x FROM t").fetchone() == (2,)

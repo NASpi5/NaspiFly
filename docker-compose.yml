@@ -1,3 +1,5 @@
+# The project's name whatever the folder is called
+name: naspifly
 services:
   naspifly:
     build: .
