@@ -969,13 +969,16 @@ function forgetFlight(tripId) {
 (function pruneFlights() {
   try {
     // Kept on this phone before the app was renamed (Puntuale): the same under the new name; the old switch, one
-    // for every flight at once, goes
-    for (let i = localStorage.length - 1; i >= 0; i--) {
+    // for every flight at once, goes. The keys are listed first: adding and removing while walking them skips some
+    const old = [];
+    for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i) || "";
-      if (!k.startsWith("puntuale-")) continue;
-      const v = localStorage.getItem(k);
+      if (k.startsWith("puntuale-")) old.push(k);
+    }
+    for (const k of old) {
+      const v = localStorage.getItem(k), to = "naspifly-" + k.slice("puntuale-".length);
       localStorage.removeItem(k);
-      if (k !== "puntuale-lowdata" && v != null) localStorage.setItem("naspifly-" + k.slice("puntuale-".length), v);
+      if (k !== "puntuale-lowdata" && v != null && localStorage.getItem(to) == null) localStorage.setItem(to, v);
     }
   } catch (e) { /* storage blocked */ }
   try {
